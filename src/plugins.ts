@@ -9,7 +9,6 @@ import {
 	getAttribute,
 	getAttributeOrDataset,
 	hasAttributeOrDataset,
-	hasFunction,
 	hasProperty,
 	insertBefore,
 	isRelativePath,
@@ -33,18 +32,15 @@ import { getAncestorKeyStore, untrack } from "./store.js";
 // Re-applies an element's :show state after :attr:style overwrites its style.
 const showAppliers = new WeakMap<object, () => void>();
 
-// In-flight transition state so rapid toggles cancel stale frames/timers without clobbering styles.
-const pendingEnters = new WeakMap<Element, [number, string[]]>();
-const pendingLeaves = new WeakMap<Element, () => void>();
-const pendingFlips = new WeakMap<HTMLElement, [number, string, string]>();
+// Active leave classes per element, keyed by a fresh array so stale promises never finish newer leaves.
+const pendingLeaves = new WeakMap<Element, string[]>();
 
 function takeTransitions(elem: Element): [string[], string[]] {
 	const read = (name: string) => {
 		const raw = getAttributeOrDataset(elem, name, ":");
 		removeAttributeOrDataset(elem, name, ":");
-		const classes = raw ? raw.trim().split(/\s+/).filter(Boolean) : [];
-		if (classes.length) processRenderedClasses(classes.join(" "));
-		return classes;
+		if (raw) processRenderedClasses(raw);
+		return raw?.match(/\S+/g) ?? [];
 	};
 	return [read("enter"), read("leave")];
 }
@@ -52,119 +48,79 @@ function takeTransitions(elem: Element): [string[], string[]] {
 function canAnimate(): boolean {
 	return (
 		typeof getComputedStyle === "function" &&
-		typeof requestAnimationFrame === "function" &&
+		typeof globalThis.Element?.prototype.getAnimations === "function" &&
 		!globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches
 	);
 }
 
-const parseMs = (list: string): number[] =>
-	list.split(",").map((s) => (Number.parseFloat(s) || 0) * (/ms$/i.test(s.trim()) ? 1 : 1000));
-
-function transitionTimeout(el: Element): number {
-	const style = getComputedStyle(el);
-	const durs = parseMs(style.transitionDuration || "0s");
-	const delays = parseMs(style.transitionDelay || "0s");
-	return durs.reduce((max, d, i) => Math.max(max, d + (delays[i % delays.length] ?? 0)), 0);
-}
-
-function cancelEnter(el: Element): void {
-	const active = pendingEnters.get(el);
-	if (!active) return;
-	cancelAnimationFrame(active[0]);
-	el.classList?.remove(...active[1]);
-	pendingEnters.delete(el);
-}
-
 function cancelLeave(el: Element): boolean {
-	const cancel = pendingLeaves.get(el);
-	if (!cancel) return false;
-	cancel();
+	const classes = pendingLeaves.get(el);
+	if (!classes) return false;
+	pendingLeaves.delete(el);
+	el.classList.remove(...classes);
 	return true;
 }
 
 function startEnter(el: Element, classes: string[]): void {
-	if (!classes.length || !el.classList) return;
-	cancelEnter(el);
+	const { style } = el as HTMLElement;
+	const prev = style.transition;
+	style.transition = "none";
 	el.classList.add(...classes);
-	// Force reflow so the browser commits the enter state before removing the classes.
+	// Force reflow so the enter state commits before restoring transition starts the animation.
 	void (el as HTMLElement).offsetWidth;
-	const id = requestAnimationFrame(() => {
-		pendingEnters.delete(el);
-		el.classList.remove(...classes);
-	});
-	pendingEnters.set(el, [id, classes]);
+	style.transition = prev;
+	el.classList.remove(...classes);
 }
 
 function startLeave(el: Element, classes: string[], onDone: () => void): void {
 	if (pendingLeaves.has(el)) return;
-	if (!classes.length || !canAnimate() || !el.classList) {
+	if (!classes.length || !canAnimate()) {
 		onDone();
 		return;
 	}
-	cancelEnter(el);
+	// Commit the pre-leave style so a toggle in the same tick as mount still transitions.
+	el.getAnimations();
 	el.classList.add(...classes);
-	const timeout = transitionTimeout(el);
-	if (timeout <= 0) {
+	const anims = el
+		.getAnimations()
+		.filter((a) => a.effect?.getComputedTiming().endTime !== Infinity);
+	if (!anims.length) {
 		el.classList.remove(...classes);
 		onDone();
 		return;
 	}
-	const done = (run: boolean) => {
-		if (!pendingLeaves.delete(el)) return;
-		el.classList.remove(...classes);
-		el.removeEventListener("transitionend", onEnd);
-		clearTimeout(timer);
-		if (run) onDone();
-	};
-	const onEnd = (e: Event) => {
-		if (e.target === el) done(true);
-	};
-	const timer = setTimeout(() => done(true), timeout + 50);
-	el.addEventListener("transitionend", onEnd);
-	pendingLeaves.set(el, () => done(false));
+	const token = [...classes];
+	pendingLeaves.set(el, token);
+	Promise.allSettled(anims.map((a) => a.finished)).then(() => {
+		if (pendingLeaves.get(el) !== token) return;
+		pendingLeaves.delete(el);
+		el.classList.remove(...token);
+		onDone();
+	});
 }
 
-function applyFlip(oldRects: Map<Node, DOMRect>): void {
-	const saved: Array<[HTMLElement, string, string]> = [];
-	for (const node of oldRects.keys()) {
-		const el = node as HTMLElement;
-		const { style } = el;
-		if (!el.parentNode || !style) continue;
-		const active = pendingFlips.get(el);
-		const tr = active ? active[1] : style.transition;
-		const tf = active ? active[2] : style.transform;
-		if (active) cancelAnimationFrame(active[0]);
-		style.transition = "none";
-		style.transform = tf;
-		saved.push([el, tr, tf]);
-	}
-	const moved: Array<[HTMLElement, number, number, string, string]> = [];
-	for (const [el, tr, tf] of saved) {
-		const old = oldRects.get(el);
-		if (!old) continue;
+function firstMs(value: string): number {
+	const s = value.split(",")[0].trim();
+	return (Number.parseFloat(s) || 0) * (/ms$/i.test(s) ? 1 : 1000);
+}
+
+function applyFlip(oldRects: Map<Element, DOMRect>): void {
+	for (const [el, old] of oldRects) {
+		if (!el.isConnected) continue;
 		const rect = el.getBoundingClientRect();
 		const dx = old.left - rect.left;
 		const dy = old.top - rect.top;
-		if (Math.abs(dx) >= 0.5 || Math.abs(dy) >= 0.5) moved.push([el, dx, dy, tr, tf]);
-		else {
-			pendingFlips.delete(el);
-			el.style.transition = tr;
-		}
+		if (Math.abs(dx) < 0.5 && Math.abs(dy) < 0.5) continue;
+		const style = getComputedStyle(el);
+		const duration = firstMs(style.transitionDuration);
+		if (duration <= 0) continue;
+		// Split on top-level commas so cubic-bezier(...) arguments stay intact.
+		const easing = style.transitionTimingFunction.split(/,(?![^(]*\))/)[0].trim() || "ease";
+		el.animate(
+			{ transform: [`translate(${dx}px,${dy}px)`, "none"] },
+			{ duration, easing, composite: "add" },
+		);
 	}
-	if (!moved.length) return;
-	for (const [el, dx, dy, , tf] of moved) {
-		el.style.transform = `translate(${dx}px,${dy}px)${tf ? ` ${tf}` : ""}`;
-	}
-	// Force one reflow so inverse transforms commit before clearing on the next frame.
-	void moved[0][0].offsetWidth;
-	const raf = requestAnimationFrame(() => {
-		for (const [el, , , tr, tf] of moved) {
-			pendingFlips.delete(el);
-			el.style.transition = tr;
-			el.style.transform = tf;
-		}
-	});
-	for (const [el, , , tr, tf] of moved) pendingFlips.set(el, [raf, tr, tf]);
 }
 
 // Splits a :for value on its first whitespace-delimited `in` into the loop variable and items.
@@ -462,6 +418,8 @@ export namespace RendererPlugins {
 					const result = this.eval(classAttr, { $elem: node });
 					const newClass = (result ? `${originalClass} ${result}` : originalClass).trim();
 					safeSetAttribute(elem, "class", newClass);
+					const leave = pendingLeaves.get(elem);
+					if (leave) elem.classList.add(...leave);
 					// Expression results may contain variant classes (e.g. lg:flex)
 					// that no DOM scan can see; inject their on-demand rules here.
 					processRenderedClasses(newClass);
@@ -608,7 +566,7 @@ export namespace RendererPlugins {
 			const [enter, leave] = takeTransitions(elem);
 			const hasMove = hasAttributeOrDataset(elem, "move", ":");
 			removeAttributeOrDataset(elem, "move", ":");
-			const flipEnabled = enter.length > 0 || leave.length > 0 || hasMove;
+			const hasTransitions = enter.length > 0 || leave.length > 0 || hasMove;
 
 			// Ensure the node and its children are not processed by subsequent steps.
 			for (const child of traverse(node, this._skipNodes)) {
@@ -640,8 +598,6 @@ export namespace RendererPlugins {
 			// Rows by key; without :key, by position while it holds the same item.
 			type RowEntry = { node: Node; subrenderer: IRenderer; item: unknown };
 			const keyMap = new Map<unknown, RowEntry>();
-			// Keyed rows still animating out so a re-add cancels leave instead of duplicating.
-			const leavingMap = new Map<unknown, RowEntry>();
 			let initialized = false;
 
 			// Compute the container expression and track dependencies.
@@ -661,48 +617,53 @@ export namespace RendererPlugins {
 					const listParent = template.parentNode;
 					if (!listParent) return;
 
-					const animate = initialized && canAnimate();
-					const oldRects = keyExpr && flipEnabled && animate ? new Map<Node, DOMRect>() : null;
+					const animate = initialized && hasTransitions && canAnimate();
+					const oldRects = keyExpr && animate ? new Map<Element, DOMRect>() : null;
 					if (oldRects) {
 						for (const { node: existing } of keyMap.values()) {
-							if (existing.parentNode && hasFunction(existing, "getBoundingClientRect")) {
-								oldRects.set(existing, (existing as Element).getBoundingClientRect());
-							}
+							oldRects.set(existing as Element, (existing as Element).getBoundingClientRect());
 						}
 					}
 
 					const removeRows = (stale: (key: unknown, item: unknown) => boolean) => {
-						for (const [key, entry] of keyMap) {
-							if (!stale(key, entry.item)) continue;
-							const { node: oldNode, subrenderer: sub } = entry;
+						for (const [key, { node: oldNode, subrenderer: sub, item }] of keyMap) {
+							if (!stale(key, item)) continue;
 							keyMap.delete(key);
-							oldRects?.delete(oldNode);
+							oldRects?.delete(oldNode as Element);
 							const finish = () => {
-								if (leavingMap.get(key) === entry) leavingMap.delete(key);
 								sub.dispose();
 								if (oldNode.parentNode) removeChild(oldNode.parentNode, oldNode);
 								this._skipNodes.delete(oldNode);
 							};
-							if (animate && leave.length) {
-								if (keyExpr) leavingMap.set(key, entry);
-								startLeave(oldNode as Element, leave, finish);
-							} else {
-								finish();
-							}
+							if (animate && leave.length) startLeave(oldNode as Element, leave, finish);
+							else finish();
 						}
 					};
 
-					// Without :key, a row whose position now holds a different item is rebuilt.
-					if (!keyExpr) removeRows((idx, item) => item !== items[idx as number]);
+					const newKeys = items.map((item, idx) =>
+						keyExpr ? this.eval(keyExpr, { [loopKey]: item, $index: idx }) : idx,
+					);
+					const newKeySet = keyExpr ? new Set(newKeys) : null;
+					// Remove stale rows before placing new ones so leaving nodes keep their DOM position.
+					removeRows(
+						newKeySet ? (key) => !newKeySet.has(key) : (idx, item) => item !== items[idx as number],
+					);
 
 					const seenKeys = new Set<unknown>();
 					const newKeyMap = new Map<unknown, RowEntry>();
 					const awaiters: Promise<void>[] = [];
-					let cursor = template.nextSibling as ChildNode | null;
+					const newMounts: Promise<void>[] = [];
+					const skipLeaving = (c: ChildNode | null) => {
+						while (leave.length && c && pendingLeaves.has(c as Element)) {
+							c = c.nextSibling as ChildNode | null;
+						}
+						return c;
+					};
+					let cursor = skipLeaving(template.nextSibling as ChildNode | null);
 
 					for (let idx = 0; idx < items.length; idx++) {
 						const item = items[idx];
-						const key = keyExpr ? this.eval(keyExpr, { [loopKey]: item, $index: idx }) : idx;
+						const key = newKeys[idx];
 
 						if (seenKeys.has(key)) {
 							console.warn(`:for duplicate key detected: ${key}. Using last item.`);
@@ -712,12 +673,8 @@ export namespace RendererPlugins {
 						let nodeForThisItem: Node;
 						let subrenderer: IRenderer;
 
-						const existingEntry = keyMap.get(key) ?? (keyExpr ? leavingMap.get(key) : undefined);
+						const existingEntry = keyMap.get(key);
 						if (existingEntry) {
-							if (leavingMap.get(key) === existingEntry) {
-								leavingMap.delete(key);
-								cancelLeave(existingEntry.node as Element);
-							}
 							// REUSE existing node and subrenderer.
 							nodeForThisItem = existingEntry.node;
 							subrenderer = existingEntry.subrenderer;
@@ -753,36 +710,34 @@ export namespace RendererPlugins {
 							subrenderer.set(loopKey, item, true);
 							subrenderer.set("$index", idx, true);
 
-							const copy = node.cloneNode(true);
-							const enterNow = animate && enter.length > 0;
-							if (enterNow) (copy as Element).classList?.add(...enter);
-							this.cloakElement(copy as Element);
+							const copy = node.cloneNode(true) as Element;
+							this.cloakElement(copy);
 							insertBefore(listParent, copy, cursor);
 							this._skipNodes.add(copy);
 
-							awaiters.push(
-								subrenderer.mount(copy, params).then(() => {
-									this.uncloakElement(copy as Element);
-									if (enterNow) startEnter(copy as Element, enter);
-								}),
-							);
+							const mount = subrenderer.mount(copy, params).then(() => {
+								this.uncloakElement(copy);
+								if (animate && enter.length && copy.parentNode) startEnter(copy, enter);
+							});
+							awaiters.push(mount);
+							if (oldRects) newMounts.push(mount);
 							nodeForThisItem = copy;
 							this.log("Rendered list child:\n", nodeToString(copy, 128));
 						}
 
 						newKeyMap.set(key, { node: nodeForThisItem, subrenderer, item });
-						cursor = nodeForThisItem.nextSibling as ChildNode | null;
+						cursor = skipLeaving(nodeForThisItem.nextSibling as ChildNode | null);
 					}
-
-					// Remove nodes for keys that no longer exist.
-					removeRows((key) => !seenKeys.has(key));
-
-					if (oldRects?.size) applyFlip(oldRects);
 
 					keyMap.clear();
 					for (const [k, v] of newKeyMap) keyMap.set(k, v);
 					initialized = true;
 
+					// Measure FLIP "last" after new rows uncloak; synchronous when only reordering or leaving.
+					if (oldRects?.size) {
+						if (newMounts.length) return Promise.all(awaiters).then(() => applyFlip(oldRects));
+						applyFlip(oldRects);
+					}
 					return Promise.all(awaiters).then(() => {});
 				},
 				{ directive: ":for", element: elem, expression: forAttr },
@@ -876,23 +831,19 @@ export namespace RendererPlugins {
 						cancelLeave(elem);
 						// Toggle ON: element should be visible.
 						if (!elem.parentNode && placeholder.parentNode) {
-							const animate = initialized && enter.length > 0 && canAnimate();
-							if (animate) elem.classList?.add(...enter);
 							replaceWith(placeholder as ChildNode, elem);
 							// The element sat detached while the tree was scanned, so its
 							// own classes have never been seen; scan it on the way in.
 							scanRenderedTree(elem);
-							if (animate) startEnter(elem, enter);
+							if (enter.length && canAnimate()) startEnter(elem, enter);
 						}
-					} else {
+					} else if (elem.parentNode) {
 						// Toggle OFF: element should be hidden.
-						if (elem.parentNode) {
-							const hide = () => {
-								if (elem.parentNode) replaceWith(elem, placeholder);
-							};
-							if (initialized && leave.length > 0) startLeave(elem, leave, hide);
-							else hide();
-						}
+						const hide = () => {
+							if (elem.parentNode) replaceWith(elem, placeholder);
+						};
+						if (initialized && leave.length) startLeave(elem, leave, hide);
+						else hide();
 					}
 					initialized = true;
 				},
@@ -928,8 +879,7 @@ export namespace RendererPlugins {
 				return current === "none" ? "" : current;
 			};
 			let display = readDisplay();
-			let shown = true;
-			let prevShown: boolean | undefined;
+			let shown: boolean | undefined;
 			const apply = () => {
 				// If the result is false, set the node's display to none.
 				const value = shown ? display : "none";
@@ -950,24 +900,18 @@ export namespace RendererPlugins {
 			this.effect(
 				function (this: IRenderer) {
 					const next = Boolean(this.eval(showExpr, { $elem: node }));
-					if (prevShown === undefined || next === prevShown) {
-						prevShown = next;
+					if (shown === undefined || next === shown) {
 						shown = next;
 						if (!pendingLeaves.has(elem)) apply();
 						return;
 					}
-					prevShown = next;
 					shown = next;
 					if (next) {
 						const cancelled = cancelLeave(elem);
-						const animate = !cancelled && enter.length > 0 && canAnimate();
-						if (animate) elem.classList?.add(...enter);
 						apply();
-						if (animate) startEnter(elem, enter);
-					} else if (leave.length > 0) {
-						startLeave(elem, leave, () => {
-							if (!shown) apply();
-						});
+						if (!cancelled && enter.length && canAnimate()) startEnter(elem, enter);
+					} else if (leave.length) {
+						startLeave(elem, leave, apply);
 					} else {
 						apply();
 					}
@@ -993,13 +937,19 @@ export namespace RendererPlugins {
 				this.effect(
 					function (this: IRenderer) {
 						const attrValue = this.eval(attr.value, { $elem: node });
-						const remove = attrValue == null;
+						const leave = attrName === "class" ? pendingLeaves.get(elem) : undefined;
+						const remove = attrValue == null && !leave;
 						if (remove) removeAttribute(elem, attrName);
-						else setAttribute(elem, attrName, String(attrValue));
+						else {
+							setAttribute(elem, attrName, attrValue == null ? "" : String(attrValue));
+							if (leave) elem.classList.add(...leave);
+						}
 						if (attrName === "style") showAppliers.get(elem)?.();
 						// A class written here is invisible to any DOM scan, exactly like a
 						// :class result, so it needs the same on-demand rule injection.
-						if (!remove && attrName === "class") processRenderedClasses(String(attrValue));
+						if (!remove && attrName === "class" && attrValue != null) {
+							processRenderedClasses(String(attrValue));
+						}
 					},
 					{ directive: `:attr:${attrName}`, element: elem, expression: attr.value },
 				);

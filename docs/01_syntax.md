@@ -41,27 +41,17 @@
   ```html
   <div :data="{visible: true}" :if="visible">Content</div>
   ```
-- `:enter` and `:leave` add transition classes when `:for`, `:if`, or `:show` inserts, removes, or toggles an element. Values are static, space-separated class lists (not expressions). On enter, the element is inserted with the `:enter` classes, reflowed, and those classes are removed on the next animation frame so the element's own `transition-*` utilities animate it in. On leave, the `:leave` classes are added and removal or hiding waits for `transitionend` (with a timeout fallback derived from computed `transition-duration` + `transition-delay`, or immediately when no transition duration is set). Re-entering before a leave finishes cancels the leave without duplicating nodes. All animations are skipped under `prefers-reduced-motion: reduce` and in non-browser/SSR environments.
-  - On a keyed `:for`, `:enter`, `:leave`, or the boolean `:move` attribute also opts surviving rows into FLIP move animations when reordered or shifted: rects are recorded before the update, inverse transforms are applied after, and cleared on the next animation frame.
+- `:enter` and `:leave` add static, space-separated transition classes when `:for`, `:if`, or `:show` inserts, removes, or toggles an element. They animate via the element's own CSS transitions or keyframe animations. Re-entering an `:if` or `:show` element before its leave finishes cancels the leave; on a keyed `:for`, a key re-added mid-leave renders a fresh row while the old one finishes leaving. Animations are skipped under `prefers-reduced-motion: reduce` and in non-browser/SSR environments.
+  - On a keyed `:for`, `:enter`, `:leave`, or the boolean `:move` attribute animates surviving rows with FLIP when reordered or shifted. Include `absolute` in `:leave` (e.g. `:leave="opacity-0 absolute"`) so siblings slide immediately while the leaving row fades out.
+  - Limits: on an element with both `:for` and `:if`, `:enter`/`:leave` apply to the `:for` rows, not `:if`. FLIP offsets are in viewport space, so they are off inside scaled or transformed containers.
   ```html
   <ul>
   	<li
-  		:for="todo in unchecked"
+  		:for="todo in items"
   		:key="todo.id"
   		class="transition-all duration-200"
   		:enter="opacity-0"
-  		:leave="opacity-0"
-  	>
-  		{{ todo.text }}
-  	</li>
-  </ul>
-  <ul>
-  	<li
-  		:for="todo in checked"
-  		:key="todo.id"
-  		class="transition-all duration-200"
-  		:enter="opacity-0"
-  		:leave="opacity-0"
+  		:leave="opacity-0 absolute"
   	>
   		{{ todo.text }}
   	</li>
