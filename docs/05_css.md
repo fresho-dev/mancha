@@ -405,14 +405,14 @@ A color name outside the palette reads a `--color-{name}` custom property define
 | `cursor-zoom-out` | `cursor: zoom-out` |
 | `touch-auto` | `touch-action: auto` |
 | `touch-none` | `touch-action: none` |
-| `touch-pan-x` | `touch-action: pan-x` |
-| `touch-pan-left` | `touch-action: pan-left` |
-| `touch-pan-right` | `touch-action: pan-right` |
-| `touch-pan-y` | `touch-action: pan-y` |
-| `touch-pan-up` | `touch-action: pan-up` |
-| `touch-pan-down` | `touch-action: pan-down` |
-| `touch-pinch-zoom` | `touch-action: pinch-zoom` |
 | `touch-manipulation` | `touch-action: manipulation` |
+| `touch-pan-x` | `--pan-x: pan-x; touch-action: var(--pan-x, ) var(--pan-y, ) var(--pinch-zoom, )` |
+| `touch-pan-left` | `--pan-x: pan-left; touch-action: var(--pan-x, ) var(--pan-y, ) var(--pinch-zoom, )` |
+| `touch-pan-right` | `--pan-x: pan-right; touch-action: var(--pan-x, ) var(--pan-y, ) var(--pinch-zoom, )` |
+| `touch-pan-y` | `--pan-y: pan-y; touch-action: var(--pan-x, ) var(--pan-y, ) var(--pinch-zoom, )` |
+| `touch-pan-up` | `--pan-y: pan-up; touch-action: var(--pan-x, ) var(--pan-y, ) var(--pinch-zoom, )` |
+| `touch-pan-down` | `--pan-y: pan-down; touch-action: var(--pan-x, ) var(--pan-y, ) var(--pinch-zoom, )` |
+| `touch-pinch-zoom` | `--pinch-zoom: pinch-zoom; touch-action: var(--pan-x, ) var(--pan-y, ) var(--pinch-zoom, )` |
 | `select-none` | `user-select: none` |
 | `select-all` | `user-select: all` |
 | `pointer-events-auto` | `pointer-events: auto` |
