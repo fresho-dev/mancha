@@ -1587,6 +1587,16 @@ export function testSuite(ctor: new (data?: StoreState) => IRenderer): void {
 				});
 			});
 
+			it("drops trailing unkeyed rows whose item equals undefined", async () => {
+				const renderer = new ctor();
+				const fragment = renderer.parseHTML(`<div :for="item in items">x</div>`);
+				const parent = fragment.firstChild?.parentNode;
+				renderer.set("items", [undefined, undefined]);
+				await renderer.mount(fragment);
+				await renderer.set("items", [undefined]);
+				assert.equal(Array.from(parent?.childNodes || []).slice(1).length, 1);
+			});
+
 			it("container that updates items", async () => {
 				const renderer = new ctor();
 				const html = `<div :for="item in items">{{ item }}</div>`;

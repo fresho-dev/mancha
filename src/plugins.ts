@@ -646,7 +646,9 @@ export namespace RendererPlugins {
 					const newKeySet = keyExpr ? new Set(newKeys) : null;
 					// Remove stale rows before placing new ones so leaving nodes keep their DOM position.
 					removeRows(
-						newKeySet ? (key) => !newKeySet.has(key) : (idx, item) => item !== items[idx as number],
+						newKeySet
+							? (key) => !newKeySet.has(key)
+							: (idx, item) => (idx as number) >= items.length || item !== items[idx as number],
 					);
 
 					const seenKeys = new Set<unknown>();
