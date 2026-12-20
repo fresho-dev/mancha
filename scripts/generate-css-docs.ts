@@ -327,7 +327,7 @@ function generateMarkdown() {
 	md += "### Interactivity\n\n";
 	md += "| Utility | Description |\n";
 	md += "| --- | --- |\n";
-	const interProps = ["cursor-", "select-", "pointer-events-", "resize", "user-select"];
+	const interProps = ["cursor-", "touch-", "select-", "pointer-events-", "resize", "user-select"];
 	for (const [klass, decls] of Object.entries(PROPS_CUSTOM)) {
 		if (interProps.some((p) => klass.startsWith(p))) {
 			md += `| \`${klass}\` | \`${decls}\` |\n`;

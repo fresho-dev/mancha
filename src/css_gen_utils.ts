@@ -57,6 +57,12 @@ const RADII: { [key: string]: string } = {
 	full: "9999px",
 };
 
+const CURSORS =
+	"auto default pointer wait text move help not-allowed none context-menu progress cell crosshair vertical-text alias copy no-drop grab grabbing all-scroll col-resize row-resize n-resize e-resize s-resize w-resize ne-resize nw-resize se-resize sw-resize ew-resize ns-resize nesw-resize nwse-resize zoom-in zoom-out".split(
+		" ",
+	);
+const TOUCH_PAN = "touch-action: var(--pan-x, ) var(--pan-y, ) var(--pinch-zoom, )";
+
 export const PROPS_CUSTOM: { [key: string]: string } = {
 	// Based on https://tailwindcss.com.
 	// Font family.
@@ -274,9 +280,17 @@ export const PROPS_CUSTOM: { [key: string]: string } = {
 	// Z-index.
 	"z-auto": "z-index: auto",
 	// Cursors.
-	"cursor-pointer": "cursor: pointer",
-	"cursor-wait": "cursor: wait",
-	"cursor-not-allowed": "cursor: not-allowed",
+	...Object.fromEntries(CURSORS.map((v) => [`cursor-${v}`, `cursor: ${v}`])),
+	// Touch action; pan and pinch classes stack through variables, as in Tailwind.
+	"touch-auto": "touch-action: auto",
+	"touch-none": "touch-action: none",
+	"touch-manipulation": "touch-action: manipulation",
+	...Object.fromEntries(
+		["pan-x", "pan-left", "pan-right", "pan-y", "pan-up", "pan-down", "pinch-zoom"].map((v) => [
+			`touch-${v}`,
+			`--${v === "pinch-zoom" ? v : /x|left|right/.test(v) ? "pan-x" : "pan-y"}: ${v}; ${TOUCH_PAN}`,
+		]),
+	),
 	// User selection.
 	"select-none": "user-select: none",
 	"select-all": "user-select: all",
@@ -443,7 +457,8 @@ const PROPS_AS_IS = [
 	// the default on every element stops inheritance from ever reaching one, while the ring-<color>
 	// classes still win on specificity. The `var()` fallback stays for anyone using the ring
 	// declarations without this sheet.
-	`*,::before,::after{--ring-color:${RING_COLOR_DEFAULT}}`,
+	// Same for the touch-pan variables; `initial` makes var() fall back to empty.
+	`*,::before,::after{--ring-color:${RING_COLOR_DEFAULT};--pan-x:initial;--pan-y:initial;--pinch-zoom:initial}`,
 	"@keyframes spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}",
 	"@keyframes ping{75%,100%{transform:scale(2);opacity:0}}",
 	"@keyframes pulse{0%,100%{opacity:1}50%{opacity:.5}}",

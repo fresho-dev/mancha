@@ -186,7 +186,7 @@ describe("CSS Generation Utils", () => {
 			// Custom properties inherit, so without this a ring color set on an ancestor reaches
 			// every descendant's ring, and a page's own --ring-color reaches all of them.
 			assert.ok(
-				rules().includes("*,::before,::after{--ring-color:rgb(59 130 246 / 0.5)}"),
+				rules().includes("*,::before,::after{--ring-color:rgb(59 130 246 / 0.5);"),
 				"The utils sheet should declare the default --ring-color universally",
 			);
 		});
@@ -325,6 +325,45 @@ describe("CSS Generation Utils", () => {
 				".-mt-1\\.5 { margin-top: -0.375rem }",
 			]) {
 				assert.ok(css.includes(rule), `Should include ${rule}`);
+			}
+		});
+
+		it("includes touch-action and cursor utilities", () => {
+			const css = rules();
+			for (const rule of [
+				".touch-none { touch-action: none }",
+				".touch-manipulation { touch-action: manipulation }",
+				".touch-pan-left { --pan-x: pan-left; touch-action: var(--pan-x, ) var(--pan-y, ) var(--pinch-zoom, ) }",
+				".touch-pinch-zoom { --pinch-zoom: pinch-zoom; touch-action: var(--pan-x, ) var(--pan-y, ) var(--pinch-zoom, ) }",
+				".cursor-grab { cursor: grab }",
+				".cursor-nwse-resize { cursor: nwse-resize }",
+			]) {
+				assert.ok(css.includes(rule), `Should include ${rule}`);
+			}
+		});
+
+		it("stacks touch-pan classes without leaking into descendants", () => {
+			// Only meaningful where there is a real cascade; skipped under Node.
+			if (typeof document === "undefined" || typeof getComputedStyle !== "function") return;
+
+			const style = document.createElement("style");
+			style.textContent = rules();
+			document.head.appendChild(style);
+			const host = document.createElement("div");
+			setInnerHTML(
+				host,
+				`<div class="touch-pan-y touch-pinch-zoom"><span class="touch-pan-x"></span></div>`,
+			);
+			document.body.appendChild(host);
+
+			try {
+				const parent = host.firstElementChild as HTMLElement;
+				const child = parent.firstElementChild as HTMLElement;
+				assert.equal(getComputedStyle(parent).touchAction, "pan-y pinch-zoom");
+				assert.equal(getComputedStyle(child).touchAction, "pan-x");
+			} finally {
+				host.remove();
+				style.remove();
 			}
 		});
 
