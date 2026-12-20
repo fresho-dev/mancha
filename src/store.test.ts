@@ -759,6 +759,122 @@ describe("SignalStore", () => {
 				assert.equal(result, 30);
 			});
 
+			it("tracks reads through closed-over $ in arrow functions (#209)", async () => {
+				const store = new SignalStore<{
+					items: number[];
+					min: number;
+					big?: (xs: number[]) => number[];
+				}>({ items: [1, 2, 3], min: 0 });
+				const $ = store.$;
+				store.$.big = (xs: number[]) => xs.filter((x) => x > store.$.min);
+				const bigCaptured = (xs: number[]) => xs.filter((x) => x > $.min);
+				store.set("bigCaptured", bigCaptured);
+
+				let r1 = 0;
+				let r2 = 0;
+				store.effect(function () {
+					r1 = this.eval("big(items).length") as number;
+				});
+				store.effect(function () {
+					r2 = this.eval("bigCaptured(items).length") as number;
+				});
+				assert.equal(r1, 3);
+				assert.equal(r2, 3);
+
+				await store.set("min", 2);
+				assert.equal(r1, 1);
+				assert.equal(r2, 1);
+			});
+
+			it("tracks nested property reads through closed-over $ (#209)", async () => {
+				const store = new SignalStore<{
+					items: number[];
+					config: { min: number };
+					big?: (xs: number[]) => number[];
+				}>({ items: [1, 2, 3], config: { min: 0 } });
+				store.$.big = (xs: number[]) => xs.filter((x) => x > store.$.config.min);
+
+				let result = 0;
+				store.effect(function () {
+					result = this.eval("big(items).length") as number;
+				});
+				assert.equal(result, 3);
+
+				store.$.config.min = 2;
+				await sleepForReactivity();
+				assert.equal(result, 1);
+			});
+
+			it("restores tracking context across nested effects and does not over-subscribe (#209)", async () => {
+				const store = new SignalStore({ a: 1, b: 2, c: 3, d: 4 });
+				let outerRuns = 0;
+				let innerRuns = 0;
+				store.effect(() => {
+					outerRuns++;
+					const _a = store.$.a;
+					store.effect(() => {
+						innerRuns++;
+						const _b = store.$.b;
+					});
+					const _c = store.$.c;
+				});
+				// Read after effect returns must not subscribe either observer.
+				const _d = store.$.d;
+				assert.equal(outerRuns, 1);
+				assert.equal(innerRuns, 1);
+
+				await store.set("b", 20);
+				assert.equal(outerRuns, 1);
+				assert.equal(innerRuns, 2);
+
+				await store.set("c", 30);
+				assert.equal(outerRuns, 2);
+				assert.equal(innerRuns, 3);
+
+				await store.set("d", 40);
+				assert.equal(outerRuns, 2);
+				assert.equal(innerRuns, 3);
+			});
+
+			it("tracks closed-over parent $ in a child store and cleans up on dispose (#209)", async () => {
+				const parent = new SignalStore<{
+					min: number;
+					items: number[];
+					big?: (xs: number[]) => number[];
+				}>({ min: 0, items: [1, 2, 3] });
+				parent.$.big = (xs: number[]) => xs.filter((x) => x > parent.$.min);
+				const child = new SignalStore({ $parent: parent });
+
+				let result = 0;
+				child.effect(function () {
+					result = this.eval("big(items).length") as number;
+				});
+				assert.equal(result, 3);
+
+				await parent.set("min", 2);
+				assert.equal(result, 1);
+
+				const before = parent.getObserverStats().byKey.min;
+				assert.ok(before && before > 0);
+				child.dispose();
+				assert.equal(parent.getObserverStats().byKey.min, 0);
+			});
+
+			it("does not cross-subscribe reads from an unrelated store's $ (#209)", async () => {
+				const a = new SignalStore({ x: 1 });
+				const b = new SignalStore({ y: 2 });
+				let runs = 0;
+				a.effect(() => {
+					runs++;
+					const _x = a.$.x;
+					const _y = b.$.y;
+				});
+				assert.equal(runs, 1);
+
+				await b.set("y", 20);
+				assert.equal(runs, 1);
+			});
+
 			it("does not trigger effect for unrelated property changes", async () => {
 				const store = new SignalStore({
 					tracked: 1,

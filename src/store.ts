@@ -116,6 +116,30 @@ const PROXY_MARKER = "__is_proxy__";
 /** Maps store proxies to their store, e.g. a $parent captured as one by a subrenderer created in an effect. */
 const PROXY_STORES = new WeakMap<object, SignalStore>();
 
+/** Currently running observer and the store context it belongs to. */
+let activeObserver: { observer: Observer<unknown>; store: SignalStore } | undefined;
+
+function withObserver<R>(store: SignalStore, observer: Observer<unknown>, fn: () => R): R {
+	const prev = activeObserver;
+	activeObserver = { observer, store };
+	try {
+		return fn();
+	} finally {
+		activeObserver = prev;
+	}
+}
+
+function isAncestorOrSelf(candidate: SignalStore, store: SignalStore): boolean {
+	for (
+		let cur: SignalStore | undefined = store;
+		cur;
+		cur = cur._store.get("$parent") as SignalStore | undefined
+	) {
+		if ((PROXY_STORES.get(cur) ?? cur) === candidate) return true;
+	}
+	return false;
+}
+
 /** Type guard to check if an object has the proxy marker. */
 interface ProxyMarked {
 	[PROXY_MARKER]: boolean;
@@ -463,6 +487,12 @@ export class SignalStore<T extends StoreState = StoreState> {
 		}
 	}
 
+	private callObserver<R>(observer: Observer<R>): R {
+		return withObserver(this, observer as Observer<unknown>, () =>
+			observer.call(this.proxify(observer)),
+		);
+	}
+
 	/**
 	 * Invokes `entries` and returns their pending tails. Stays synchronous from end to end:
 	 * the caller relies on nothing being able to interleave until it returns.
@@ -474,7 +504,7 @@ export class SignalStore<T extends StoreState = StoreState> {
 			.filter((entry) => !entry.store._disposed)
 			.map((entry) => {
 				try {
-					return entry.observer.call(entry.store.proxify(entry.observer));
+					return entry.store.callObserver(entry.observer);
 				} catch (error) {
 					// Returned rather than thrown, so the remaining observers still run.
 					return Promise.reject(error);
@@ -572,7 +602,9 @@ export class SignalStore<T extends StoreState = StoreState> {
 					// Use the effect function as observer to register new dependencies.
 					// This handles conditional dependencies that change based on execution path.
 					const proxy = this.proxify(stored.effectFn) as ReactiveContext<StoreState>;
-					stored.value = stored.fn.call(proxy, proxy);
+					stored.value = stored.effectFn
+						? withObserver(this, stored.effectFn, () => stored.fn.call(proxy, proxy))
+						: stored.fn.call(proxy, proxy);
 					stored.dirty = false;
 					// Tag any new observers with the computed key.
 					if (stored.effectFn) {
@@ -618,7 +650,7 @@ export class SignalStore<T extends StoreState = StoreState> {
 					const owner = getAncestorKeyStore(store, key);
 					const entries = Array.from(owner?.observers.get(key) || []);
 					for (const entry of entries) {
-						entry.observer.call(entry.store.proxify(entry.observer));
+						entry.store.callObserver(entry.observer);
 					}
 				}
 				marker.dirty = false;
@@ -829,7 +861,7 @@ export class SignalStore<T extends StoreState = StoreState> {
 
 	effect<R>(observer: (this: ReactiveContext<T>) => R, _meta?: EffectMeta): R {
 		// Base implementation ignores metadata; IRenderer overrides to add performance tracking.
-		return observer.call(this.proxify(observer as Observer<R>) as ReactiveContext<T>);
+		return this.callObserver(observer as Observer<R>);
 	}
 
 	/**
@@ -889,19 +921,26 @@ export class SignalStore<T extends StoreState = StoreState> {
 			},
 			get: (_, prop, receiver) => {
 				if (typeof prop === "string") {
+					// Track reads through closed-over `$` during an active observer on self or descendant.
+					const active =
+						!observer && activeObserver && isAncestorOrSelf(this, activeObserver.store)
+							? activeObserver
+							: undefined;
+					const obs = observer ?? active?.observer;
+					const ctx = active ? active.store : context;
 					if (getAncestorKeyStore(this, prop)) {
-						const value = this.get(prop, observer, context);
+						const value = this.get(prop, obs, ctx);
 						// Nested stores (e.g. $parent) are proxied so reads are tracked and writes reactive.
 						const store = value instanceof SignalStore ? value : PROXY_STORES.get(value as object);
-						if (store) return store.proxify(observer, context);
+						if (store) return store.proxify(obs, ctx);
 						return wrapMaybeFunction(value, prop, receiver);
 					}
 					// If the property is not found, but we are observing, we assume it's a
 					// state variable that hasn't been initialized yet. We initialize it to
 					// undefined so that we can watch it.
-					if (observer && prop !== PROXY_MARKER && !Reflect.has(this, prop)) {
+					if (obs && prop !== PROXY_MARKER && !Reflect.has(this, prop)) {
 						this.set(prop, undefined);
-						return this.get(prop, observer, context);
+						return this.get(prop, obs, ctx);
 					}
 				}
 
