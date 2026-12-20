@@ -685,6 +685,56 @@ export function testSuite(ctor: new (data?: StoreState) => IRenderer): void {
 				assert.equal(getTextContent(fragment.firstChild as Element), "20");
 			});
 
+			it("updates arrow function closing over renderer.$ (#209)", async () => {
+				const renderer = new ctor({ items: [1, 2, 3], min: 0 });
+				renderer.$.big = (xs: number[]) => xs.filter((x) => x > renderer.$.min);
+
+				const fragment = renderer.parseHTML(`<p>{{ big(items).length }}</p>`);
+				await renderer.mount(fragment);
+				assert.equal(getTextContent(fragment.firstChild as Element), "3");
+
+				await renderer.set("min", 2);
+				assert.equal(getTextContent(fragment.firstChild as Element), "1");
+			});
+
+			it("updates arrow function closing over renderer.$ inside :for (#209)", async () => {
+				const renderer = new ctor({ items: [1, 2, 3], min: 0 });
+				renderer.$.big = (xs: number[]) => xs.filter((x) => x > renderer.$.min);
+
+				const fragment = renderer.parseHTML(
+					`<span :for="n in [1, 2]">{{ big(items).length + n }}</span>`,
+				);
+				await renderer.mount(fragment);
+				assert.equal(getTextContent(fragment as unknown as Element), "45");
+
+				await renderer.set("min", 2);
+				await sleepForReactivity();
+				assert.equal(getTextContent(fragment as unknown as Element), "23");
+			});
+
+			it("does not subscribe :for to closed-over $ reads in reused row :data (#209)", async () => {
+				const renderer = new ctor({ items: [1, 2], base: 0 });
+				renderer.$.defaultQty = () => renderer.$.base;
+
+				const fragment = renderer.parseHTML(
+					`<ul><li :for="x in items" :data="{ qty: defaultQty() }">{{ qty }},</li></ul>`,
+				);
+				await renderer.mount(fragment);
+
+				await renderer.set("items", [1, 2, 3]);
+
+				const ul = fragment.firstChild as Element;
+				const firstLi = Array.from(ul.childNodes).find(
+					(n) => (n as Element).tagName?.toLowerCase() === "li",
+				) as unknown as { renderer: IRenderer };
+				await firstLi.renderer.set("qty", 99, true);
+				assert.equal(getTextContent(ul), "99,0,0,");
+
+				await renderer.set("base", 7);
+				await sleepForReactivity();
+				assert.equal(getTextContent(ul), "99,0,0,");
+			});
+
 			it("updates nested function calls when dependency changes", async () => {
 				const renderer = new ctor({ base: 2 });
 				renderer.$.double = function () {
@@ -2491,7 +2541,7 @@ export function testSuite(ctor: new (data?: StoreState) => IRenderer): void {
 					assert.equal(calls, settled, "Row should stop re-rendering itself");
 					// Pinned, so a run that settles only after rendering the row many times fails
 					// here on the value instead of passing on stability alone.
-					assert.equal(settled, 2);
+					assert.equal(settled, 1);
 					assert.equal(getTextContent(getRows(fragment)[0]), "100");
 				});
 

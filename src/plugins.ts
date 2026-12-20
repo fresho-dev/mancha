@@ -26,7 +26,7 @@ import {
 import type { ParserParams, RendererPlugin, RenderParams } from "./interfaces.js";
 import { Iterator } from "./iterator.js";
 import type { IRenderer } from "./renderer.js";
-import { getAncestorKeyStore } from "./store.js";
+import { getAncestorKeyStore, untrack } from "./store.js";
 
 // Re-applies an element's :show state after :attr:style overwrites its style.
 const showAppliers = new WeakMap<object, () => void>();
@@ -567,9 +567,9 @@ export namespace RendererPlugins {
 							if (dataExpr && hasProperty(nodeForThisItem, "renderer")) {
 								const dataSubrenderer = (nodeForThisItem as unknown as { renderer: IRenderer })
 									.renderer;
-								const result = dataSubrenderer.eval(dataExpr, {
-									$elem: nodeForThisItem,
-								}) as object;
+								const result = untrack(
+									() => dataSubrenderer.eval(dataExpr, { $elem: nodeForThisItem }) as object,
+								);
 								awaiters.push(
 									...Object.entries(result).map(([k, v]) => dataSubrenderer.set(k, v, true)),
 								);

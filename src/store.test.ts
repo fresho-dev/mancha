@@ -759,6 +759,179 @@ describe("SignalStore", () => {
 				assert.equal(result, 30);
 			});
 
+			it("tracks reads through closed-over $ in arrow functions (#209)", async () => {
+				const store = new SignalStore<{
+					items: number[];
+					min: number;
+					big?: (xs: number[]) => number[];
+				}>({ items: [1, 2, 3], min: 0 });
+				const $ = store.$;
+				store.set("big", (xs: number[]) => xs.filter((x) => x > $.min));
+
+				let result = 0;
+				store.effect(function () {
+					result = this.eval("big(items).length") as number;
+				});
+				assert.equal(result, 3);
+
+				await store.set("min", 2);
+				assert.equal(result, 1);
+			});
+
+			it("tracks conditional deps in a computed closing over $ (#209)", async () => {
+				const store = new SignalStore<{ flag: boolean; a: number; b: number; n?: number }>({
+					flag: false,
+					a: 1,
+					b: 2,
+				});
+				const $ = store.$;
+				$.n = $.$computed(() => ($.flag ? $.a : $.b));
+				assert.equal($.n, 2);
+
+				$.flag = true;
+				await sleepForReactivity();
+				assert.equal($.n, 1);
+
+				$.a = 5;
+				await sleepForReactivity();
+				assert.equal($.n, 5);
+			});
+
+			it("keeps watch() callbacks key-only for closed-over $ reads (#209)", async () => {
+				const store = new SignalStore({ a: 1, b: 1 });
+				let calls = 0;
+				store.watch("a", () => {
+					calls++;
+					const _b = store.$.b;
+				});
+				await store.set("a", 2);
+				await store.set("b", 2);
+				await store.set("b", 3);
+				assert.equal(calls, 1);
+			});
+
+			it("does not re-trigger an observer from its own synchronous writes (#209)", async () => {
+				const store = new SignalStore({ n: 0, trig: 0 });
+				let runs = 0;
+				store.effect(() => {
+					runs++;
+					const _t = store.$.trig;
+					store.$.n = store.$.n + 1;
+				});
+				await sleepForReactivity();
+				assert.equal(runs, 1);
+				assert.equal(store.$.n, 1);
+
+				const hist = new SignalStore<{ x: number; history: number[] }>({ x: 0, history: [] });
+				hist.watch("x", function () {
+					this.history = [...this.history, this.x];
+				});
+				await hist.set("x", 1);
+				await sleepForReactivity();
+				assert.deepEqual(hist.$.history, [1]);
+			});
+
+			it("does not bind nested-store proxies to a borrowed observer (#209)", async () => {
+				const parent = new SignalStore({ x: 1, y: 1 });
+				const child = new SignalStore({ $parent: parent });
+				let cached!: typeof parent.$;
+				let runs = 0;
+				child.effect(() => {
+					runs++;
+					cached ??= child.$.$parent as unknown as typeof parent.$;
+					const _x = cached.x;
+				});
+				// Read outside the effect must not subscribe the effect or leak after dispose.
+				const _y1 = cached.y;
+				await parent.set("y", 2);
+				await sleepForReactivity();
+				assert.equal(runs, 1);
+
+				child.dispose();
+				const _y2 = cached.y;
+				assert.equal(parent.getObserverStats().byKey.y, undefined);
+			});
+
+			it("does not auto-initialize missing keys for borrowed-observer reads (#209)", async () => {
+				const store = new SignalStore({ a: 1 });
+				store.effect(() => {
+					JSON.stringify(store.$);
+					void (async () => store.$)();
+				});
+				await sleepForReactivity();
+				assert.deepEqual(store.keys(), ["a"]);
+			});
+
+			it("restores tracking context across nested effects and does not over-subscribe (#209)", async () => {
+				const store = new SignalStore({ a: 1, b: 2, c: 3, d: 4 });
+				let outerRuns = 0;
+				let innerRuns = 0;
+				store.effect(() => {
+					outerRuns++;
+					const _a = store.$.a;
+					store.effect(() => {
+						innerRuns++;
+						const _b = store.$.b;
+					});
+					const _c = store.$.c;
+				});
+				// Read after effect returns must not subscribe either observer.
+				const _d = store.$.d;
+				assert.equal(outerRuns, 1);
+				assert.equal(innerRuns, 1);
+
+				await store.set("b", 20);
+				assert.equal(outerRuns, 1);
+				assert.equal(innerRuns, 2);
+
+				await store.set("c", 30);
+				assert.equal(outerRuns, 2);
+				assert.equal(innerRuns, 3);
+
+				await store.set("d", 40);
+				assert.equal(outerRuns, 2);
+				assert.equal(innerRuns, 3);
+			});
+
+			it("tracks closed-over parent $ in a child store and cleans up on dispose (#209)", async () => {
+				const parent = new SignalStore<{
+					min: number;
+					items: number[];
+					big?: (xs: number[]) => number[];
+				}>({ min: 0, items: [1, 2, 3] });
+				parent.$.big = (xs: number[]) => xs.filter((x) => x > parent.$.min);
+				const child = new SignalStore({ $parent: parent });
+
+				let result = 0;
+				child.effect(function () {
+					result = this.eval("big(items).length") as number;
+				});
+				assert.equal(result, 3);
+
+				await parent.set("min", 2);
+				assert.equal(result, 1);
+
+				const before = parent.getObserverStats().byKey.min;
+				assert.ok(before && before > 0);
+				child.dispose();
+				assert.equal(parent.getObserverStats().byKey.min, 0);
+			});
+
+			it("does not cross-subscribe reads from an unrelated store's $ (#209)", async () => {
+				const a = new SignalStore({ x: 1 });
+				const b = new SignalStore({ y: 2 });
+				let runs = 0;
+				a.effect(() => {
+					runs++;
+					const _x = a.$.x;
+					const _y = b.$.y;
+				});
+				assert.equal(runs, 1);
+
+				await b.set("y", 20);
+				assert.equal(runs, 1);
+			});
+
 			it("does not trigger effect for unrelated property changes", async () => {
 				const store = new SignalStore({
 					tracked: 1,

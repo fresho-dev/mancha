@@ -31,6 +31,7 @@ type ObserverEntry = {
 	observer: Observer<unknown>;
 	store: SignalStore;
 	computedKey?: string;
+	effect?: boolean;
 };
 
 /**
@@ -115,6 +116,31 @@ const PROXY_MARKER = "__is_proxy__";
 
 /** Maps store proxies to their store, e.g. a $parent captured as one by a subrenderer created in an effect. */
 const PROXY_STORES = new WeakMap<object, SignalStore>();
+
+/** Currently running observer entry. */
+let activeObserver: ObserverEntry | undefined;
+
+/** Runs `fn` without exposing the active observer to closed-over `$` reads. */
+export function untrack<R>(fn: () => R): R {
+	const prev = activeObserver;
+	activeObserver = undefined;
+	try {
+		return fn();
+	} finally {
+		activeObserver = prev;
+	}
+}
+
+function isAncestorOrSelf(candidate: SignalStore, store: SignalStore): boolean {
+	for (
+		let cur: SignalStore | undefined = store;
+		cur;
+		cur = cur._store.get("$parent") as SignalStore | undefined
+	) {
+		if ((PROXY_STORES.get(cur) ?? cur) === candidate) return true;
+	}
+	return false;
+}
 
 /** Type guard to check if an object has the proxy marker. */
 interface ProxyMarked {
@@ -401,7 +427,11 @@ export class SignalStore<T extends StoreState = StoreState> {
 		const existing = Array.from(owner.observers.get(key) || []);
 		if (!existing.some((entry) => entry.observer === observer)) {
 			// Store the observer along with the store context that registered it.
-			owner.observers.get(key)?.add({ observer, store });
+			owner.observers.get(key)?.add({
+				observer,
+				store,
+				effect: activeObserver?.effect && activeObserver.observer === observer,
+			});
 		}
 	}
 
@@ -463,6 +493,17 @@ export class SignalStore<T extends StoreState = StoreState> {
 		}
 	}
 
+	private callObserver<R>(entry: ObserverEntry, fn?: ComputedFn<StoreState, R>): R {
+		const prev = activeObserver;
+		activeObserver = entry;
+		try {
+			const proxy = this.proxify(entry.observer) as ReactiveContext<StoreState>;
+			return fn ? fn.call(proxy, proxy) : (entry.observer.call(proxy) as R);
+		} finally {
+			activeObserver = prev;
+		}
+	}
+
 	/**
 	 * Invokes `entries` and returns their pending tails. Stays synchronous from end to end:
 	 * the caller relies on nothing being able to interleave until it returns.
@@ -474,7 +515,7 @@ export class SignalStore<T extends StoreState = StoreState> {
 			.filter((entry) => !entry.store._disposed)
 			.map((entry) => {
 				try {
-					return entry.observer.call(entry.store.proxify(entry.observer));
+					return entry.store.callObserver(entry);
 				} catch (error) {
 					// Returned rather than thrown, so the remaining observers still run.
 					return Promise.reject(error);
@@ -487,7 +528,12 @@ export class SignalStore<T extends StoreState = StoreState> {
 		// Capture observers NOW (at call time). This ensures constructor calls
 		// don't trigger effects registered later.
 		const owner = getAncestorKeyStore(this, key);
-		const entries = Array.from(owner?.observers.get(key) || []);
+		const active = activeObserver;
+		const entries = Array.from(owner?.observers.get(key) || []).filter(
+			(entry) => !active || entry.observer !== active.observer || entry.store !== active.store,
+		);
+		// Skip scheduling when the active observer was the only listener.
+		if (active && !entries.length) return Promise.resolve();
 
 		// Record writes that arrive while this key's observers are running, rather than
 		// dropping them, and flush them once the in-flight run finishes. The observers'
@@ -571,8 +617,10 @@ export class SignalStore<T extends StoreState = StoreState> {
 				try {
 					// Use the effect function as observer to register new dependencies.
 					// This handles conditional dependencies that change based on execution path.
-					const proxy = this.proxify(stored.effectFn) as ReactiveContext<StoreState>;
-					stored.value = stored.fn.call(proxy, proxy);
+					stored.value = this.callObserver(
+						{ observer: stored.effectFn as Observer<unknown>, store: this, effect: true },
+						stored.fn,
+					);
 					stored.dirty = false;
 					// Tag any new observers with the computed key.
 					if (stored.effectFn) {
@@ -618,7 +666,7 @@ export class SignalStore<T extends StoreState = StoreState> {
 					const owner = getAncestorKeyStore(store, key);
 					const entries = Array.from(owner?.observers.get(key) || []);
 					for (const entry of entries) {
-						entry.observer.call(entry.store.proxify(entry.observer));
+						entry.store.callObserver(entry);
 					}
 				}
 				marker.dirty = false;
@@ -829,7 +877,11 @@ export class SignalStore<T extends StoreState = StoreState> {
 
 	effect<R>(observer: (this: ReactiveContext<T>) => R, _meta?: EffectMeta): R {
 		// Base implementation ignores metadata; IRenderer overrides to add performance tracking.
-		return observer.call(this.proxify(observer as Observer<R>) as ReactiveContext<T>);
+		return this.callObserver({
+			observer: observer as Observer<unknown>,
+			store: this,
+			effect: true,
+		}) as R;
 	}
 
 	/**
@@ -889,16 +941,21 @@ export class SignalStore<T extends StoreState = StoreState> {
 			},
 			get: (_, prop, receiver) => {
 				if (typeof prop === "string") {
+					// Track reads through closed-over `$` during an active effect on self or descendant.
+					const active =
+						!observer && activeObserver?.effect && isAncestorOrSelf(this, activeObserver.store)
+							? activeObserver
+							: undefined;
+					const obs = observer ?? active?.observer;
+					const ctx = active ? active.store : context;
 					if (getAncestorKeyStore(this, prop)) {
-						const value = this.get(prop, observer, context);
+						const value = this.get(prop, obs, ctx);
 						// Nested stores (e.g. $parent) are proxied so reads are tracked and writes reactive.
 						const store = value instanceof SignalStore ? value : PROXY_STORES.get(value as object);
-						if (store) return store.proxify(observer, context);
+						if (store) return observer ? store.proxify(observer, context) : store.proxify();
 						return wrapMaybeFunction(value, prop, receiver);
 					}
-					// If the property is not found, but we are observing, we assume it's a
-					// state variable that hasn't been initialized yet. We initialize it to
-					// undefined so that we can watch it.
+					// Only auto-initialize missing keys for the proxy's own observer, not a borrowed one.
 					if (observer && prop !== PROXY_MARKER && !Reflect.has(this, prop)) {
 						this.set(prop, undefined);
 						return this.get(prop, observer, context);
