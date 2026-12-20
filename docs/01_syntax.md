@@ -41,6 +41,36 @@
   ```html
   <div :data="{visible: true}" :if="visible">Content</div>
   ```
+- `:enter` and `:leave` add transition classes when `:for`, `:if`, or `:show` inserts, removes, or toggles an element. Values are static, space-separated class lists (not expressions). On enter, the element is inserted with the `:enter` classes, reflowed, and those classes are removed on the next animation frame so the element's own `transition-*` utilities animate it in. On leave, the `:leave` classes are added and removal or hiding waits for `transitionend` (with a timeout fallback derived from computed `transition-duration` + `transition-delay`, or immediately when no transition duration is set). Re-entering before a leave finishes cancels the leave without duplicating nodes. All animations are skipped under `prefers-reduced-motion: reduce` and in non-browser/SSR environments.
+  - On a keyed `:for`, `:enter`, `:leave`, or the boolean `:move` attribute also opts surviving rows into FLIP move animations when reordered or shifted: rects are recorded before the update, inverse transforms are applied after, and cleared on the next animation frame.
+  ```html
+  <ul>
+  	<li
+  		:for="todo in unchecked"
+  		:key="todo.id"
+  		class="transition-all duration-200"
+  		:enter="opacity-0"
+  		:leave="opacity-0"
+  	>
+  		{{ todo.text }}
+  	</li>
+  </ul>
+  <ul>
+  	<li
+  		:for="todo in checked"
+  		:key="todo.id"
+  		class="transition-all duration-200"
+  		:enter="opacity-0"
+  		:leave="opacity-0"
+  	>
+  		{{ todo.text }}
+  	</li>
+  </ul>
+  ```
+  ```html
+  <!-- FLIP-only reorder without enter/leave classes -->
+  <li :for="item in items" :key="item.id" :move class="transition-transform">{{ item.text }}</li>
+  ```
 - `:class` appends rendered text to existing class attribute
   ```html
   <span :class="error ? 'red' : 'blue'" class="text-xl">...</span>

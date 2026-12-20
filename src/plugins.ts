@@ -8,6 +8,8 @@ import {
 	forwardAttribute,
 	getAttribute,
 	getAttributeOrDataset,
+	hasAttributeOrDataset,
+	hasFunction,
 	hasProperty,
 	insertBefore,
 	isRelativePath,
@@ -30,6 +32,140 @@ import { getAncestorKeyStore, untrack } from "./store.js";
 
 // Re-applies an element's :show state after :attr:style overwrites its style.
 const showAppliers = new WeakMap<object, () => void>();
+
+// In-flight transition state so rapid toggles cancel stale frames/timers without clobbering styles.
+const pendingEnters = new WeakMap<Element, [number, string[]]>();
+const pendingLeaves = new WeakMap<Element, () => void>();
+const pendingFlips = new WeakMap<HTMLElement, [number, string, string]>();
+
+function takeTransitions(elem: Element): [string[], string[]] {
+	const read = (name: string) => {
+		const raw = getAttributeOrDataset(elem, name, ":");
+		removeAttributeOrDataset(elem, name, ":");
+		const classes = raw ? raw.trim().split(/\s+/).filter(Boolean) : [];
+		if (classes.length) processRenderedClasses(classes.join(" "));
+		return classes;
+	};
+	return [read("enter"), read("leave")];
+}
+
+function canAnimate(): boolean {
+	return (
+		typeof getComputedStyle === "function" &&
+		typeof requestAnimationFrame === "function" &&
+		!globalThis.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+	);
+}
+
+const parseMs = (list: string): number[] =>
+	list.split(",").map((s) => (Number.parseFloat(s) || 0) * (/ms$/i.test(s.trim()) ? 1 : 1000));
+
+function transitionTimeout(el: Element): number {
+	const style = getComputedStyle(el);
+	const durs = parseMs(style.transitionDuration || "0s");
+	const delays = parseMs(style.transitionDelay || "0s");
+	return durs.reduce((max, d, i) => Math.max(max, d + (delays[i % delays.length] ?? 0)), 0);
+}
+
+function cancelEnter(el: Element): void {
+	const active = pendingEnters.get(el);
+	if (!active) return;
+	cancelAnimationFrame(active[0]);
+	el.classList?.remove(...active[1]);
+	pendingEnters.delete(el);
+}
+
+function cancelLeave(el: Element): boolean {
+	const cancel = pendingLeaves.get(el);
+	if (!cancel) return false;
+	cancel();
+	return true;
+}
+
+function startEnter(el: Element, classes: string[]): void {
+	if (!classes.length || !el.classList) return;
+	cancelEnter(el);
+	el.classList.add(...classes);
+	// Force reflow so the browser commits the enter state before removing the classes.
+	void (el as HTMLElement).offsetWidth;
+	const id = requestAnimationFrame(() => {
+		pendingEnters.delete(el);
+		el.classList.remove(...classes);
+	});
+	pendingEnters.set(el, [id, classes]);
+}
+
+function startLeave(el: Element, classes: string[], onDone: () => void): void {
+	if (pendingLeaves.has(el)) return;
+	if (!classes.length || !canAnimate() || !el.classList) {
+		onDone();
+		return;
+	}
+	cancelEnter(el);
+	el.classList.add(...classes);
+	const timeout = transitionTimeout(el);
+	if (timeout <= 0) {
+		el.classList.remove(...classes);
+		onDone();
+		return;
+	}
+	const done = (run: boolean) => {
+		if (!pendingLeaves.delete(el)) return;
+		el.classList.remove(...classes);
+		el.removeEventListener("transitionend", onEnd);
+		clearTimeout(timer);
+		if (run) onDone();
+	};
+	const onEnd = (e: Event) => {
+		if (e.target === el) done(true);
+	};
+	const timer = setTimeout(() => done(true), timeout + 50);
+	el.addEventListener("transitionend", onEnd);
+	pendingLeaves.set(el, () => done(false));
+}
+
+function applyFlip(oldRects: Map<Node, DOMRect>): void {
+	const saved: Array<[HTMLElement, string, string]> = [];
+	for (const node of oldRects.keys()) {
+		const el = node as HTMLElement;
+		const { style } = el;
+		if (!el.parentNode || !style) continue;
+		const active = pendingFlips.get(el);
+		const tr = active ? active[1] : style.transition;
+		const tf = active ? active[2] : style.transform;
+		if (active) cancelAnimationFrame(active[0]);
+		style.transition = "none";
+		style.transform = tf;
+		saved.push([el, tr, tf]);
+	}
+	const moved: Array<[HTMLElement, number, number, string, string]> = [];
+	for (const [el, tr, tf] of saved) {
+		const old = oldRects.get(el);
+		if (!old) continue;
+		const rect = el.getBoundingClientRect();
+		const dx = old.left - rect.left;
+		const dy = old.top - rect.top;
+		if (Math.abs(dx) >= 0.5 || Math.abs(dy) >= 0.5) moved.push([el, dx, dy, tr, tf]);
+		else {
+			pendingFlips.delete(el);
+			el.style.transition = tr;
+		}
+	}
+	if (!moved.length) return;
+	for (const [el, dx, dy, , tf] of moved) {
+		el.style.transform = `translate(${dx}px,${dy}px)${tf ? ` ${tf}` : ""}`;
+	}
+	// Force one reflow so inverse transforms commit before clearing on the next frame.
+	void moved[0][0].offsetWidth;
+	const raf = requestAnimationFrame(() => {
+		for (const [el, , , tr, tf] of moved) {
+			pendingFlips.delete(el);
+			el.style.transition = tr;
+			el.style.transform = tf;
+		}
+	});
+	for (const [el, , , tr, tf] of moved) pendingFlips.set(el, [raf, tr, tf]);
+}
 
 // Splits a :for value on its first whitespace-delimited `in` into the loop variable and items.
 export function parseForAttribute(value: string): [string, string] | undefined {
@@ -469,6 +605,10 @@ export namespace RendererPlugins {
 			// Parse optional :key attribute for keyed reconciliation.
 			const keyExpr = getAttributeOrDataset(elem, "key", ":");
 			if (keyExpr) removeAttributeOrDataset(elem, "key", ":");
+			const [enter, leave] = takeTransitions(elem);
+			const hasMove = hasAttributeOrDataset(elem, "move", ":");
+			removeAttributeOrDataset(elem, "move", ":");
+			const flipEnabled = enter.length > 0 || leave.length > 0 || hasMove;
 
 			// Ensure the node and its children are not processed by subsequent steps.
 			for (const child of traverse(node, this._skipNodes)) {
@@ -498,7 +638,11 @@ export namespace RendererPlugins {
 			const dataExpr = getAttributeOrDataset(elem, "data", ":");
 
 			// Rows by key; without :key, by position while it holds the same item.
-			const keyMap = new Map<unknown, { node: Node; subrenderer: IRenderer; item: unknown }>();
+			type RowEntry = { node: Node; subrenderer: IRenderer; item: unknown };
+			const keyMap = new Map<unknown, RowEntry>();
+			// Keyed rows still animating out so a re-add cancels leave instead of duplicating.
+			const leavingMap = new Map<unknown, RowEntry>();
+			let initialized = false;
 
 			// Compute the container expression and track dependencies.
 			const [loopKey, itemsExpr] = tokens;
@@ -517,13 +661,33 @@ export namespace RendererPlugins {
 					const listParent = template.parentNode;
 					if (!listParent) return;
 
+					const animate = initialized && canAnimate();
+					const oldRects = keyExpr && flipEnabled && animate ? new Map<Node, DOMRect>() : null;
+					if (oldRects) {
+						for (const { node: existing } of keyMap.values()) {
+							if (existing.parentNode && hasFunction(existing, "getBoundingClientRect")) {
+								oldRects.set(existing, (existing as Element).getBoundingClientRect());
+							}
+						}
+					}
+
 					const removeRows = (stale: (key: unknown, item: unknown) => boolean) => {
-						for (const [key, { node: oldNode, subrenderer: sub, item }] of keyMap) {
-							if (stale(key, item)) {
+						for (const [key, entry] of keyMap) {
+							if (!stale(key, entry.item)) continue;
+							const { node: oldNode, subrenderer: sub } = entry;
+							keyMap.delete(key);
+							oldRects?.delete(oldNode);
+							const finish = () => {
+								if (leavingMap.get(key) === entry) leavingMap.delete(key);
 								sub.dispose();
 								if (oldNode.parentNode) removeChild(oldNode.parentNode, oldNode);
 								this._skipNodes.delete(oldNode);
-								keyMap.delete(key);
+							};
+							if (animate && leave.length) {
+								if (keyExpr) leavingMap.set(key, entry);
+								startLeave(oldNode as Element, leave, finish);
+							} else {
+								finish();
 							}
 						}
 					};
@@ -532,10 +696,7 @@ export namespace RendererPlugins {
 					if (!keyExpr) removeRows((idx, item) => item !== items[idx as number]);
 
 					const seenKeys = new Set<unknown>();
-					const newKeyMap = new Map<
-						unknown,
-						{ node: Node; subrenderer: IRenderer; item: unknown }
-					>();
+					const newKeyMap = new Map<unknown, RowEntry>();
 					const awaiters: Promise<void>[] = [];
 					let cursor = template.nextSibling as ChildNode | null;
 
@@ -551,8 +712,12 @@ export namespace RendererPlugins {
 						let nodeForThisItem: Node;
 						let subrenderer: IRenderer;
 
-						const existingEntry = keyMap.get(key);
+						const existingEntry = keyMap.get(key) ?? (keyExpr ? leavingMap.get(key) : undefined);
 						if (existingEntry) {
+							if (leavingMap.get(key) === existingEntry) {
+								leavingMap.delete(key);
+								cancelLeave(existingEntry.node as Element);
+							}
 							// REUSE existing node and subrenderer.
 							nodeForThisItem = existingEntry.node;
 							subrenderer = existingEntry.subrenderer;
@@ -589,6 +754,8 @@ export namespace RendererPlugins {
 							subrenderer.set("$index", idx, true);
 
 							const copy = node.cloneNode(true);
+							const enterNow = animate && enter.length > 0;
+							if (enterNow) (copy as Element).classList?.add(...enter);
 							this.cloakElement(copy as Element);
 							insertBefore(listParent, copy, cursor);
 							this._skipNodes.add(copy);
@@ -596,6 +763,7 @@ export namespace RendererPlugins {
 							awaiters.push(
 								subrenderer.mount(copy, params).then(() => {
 									this.uncloakElement(copy as Element);
+									if (enterNow) startEnter(copy as Element, enter);
 								}),
 							);
 							nodeForThisItem = copy;
@@ -609,8 +777,11 @@ export namespace RendererPlugins {
 					// Remove nodes for keys that no longer exist.
 					removeRows((key) => !seenKeys.has(key));
 
+					if (oldRects?.size) applyFlip(oldRects);
+
 					keyMap.clear();
 					for (const [k, v] of newKeyMap) keyMap.set(k, v);
+					initialized = true;
 
 					return Promise.all(awaiters).then(() => {});
 				},
@@ -691,28 +862,39 @@ export namespace RendererPlugins {
 
 			// Remove the processed attributes from node.
 			removeAttributeOrDataset(elem, "if", ":");
+			const [enter, leave] = takeTransitions(elem);
 
 			// Create a placeholder to replace the element when hidden.
 			const placeholder = this.createComment(" :if placeholder ", node.ownerDocument);
+			let initialized = false;
 
 			// Compute the function's result and track dependencies.
 			this.effect(
 				function (this: IRenderer) {
 					const result = this.eval(ifExpr, { $elem: node });
 					if (result) {
+						cancelLeave(elem);
 						// Toggle ON: element should be visible.
 						if (!elem.parentNode && placeholder.parentNode) {
+							const animate = initialized && enter.length > 0 && canAnimate();
+							if (animate) elem.classList?.add(...enter);
 							replaceWith(placeholder as ChildNode, elem);
 							// The element sat detached while the tree was scanned, so its
 							// own classes have never been seen; scan it on the way in.
 							scanRenderedTree(elem);
+							if (animate) startEnter(elem, enter);
 						}
 					} else {
 						// Toggle OFF: element should be hidden.
 						if (elem.parentNode) {
-							replaceWith(elem, placeholder);
+							const hide = () => {
+								if (elem.parentNode) replaceWith(elem, placeholder);
+							};
+							if (initialized && leave.length > 0) startLeave(elem, leave, hide);
+							else hide();
 						}
 					}
+					initialized = true;
 				},
 				{ directive: ":if", element: elem, expression: ifExpr },
 			);
@@ -728,6 +910,7 @@ export namespace RendererPlugins {
 
 			// Remove the processed attributes from node.
 			removeAttributeOrDataset(elem, "show", ":");
+			const [enter, leave] = takeTransitions(elem);
 
 			// TODO: Instead of using element display, insert a dummy <template> to track position of
 			// child, then replace it with the original child when needed.
@@ -746,6 +929,7 @@ export namespace RendererPlugins {
 			};
 			let display = readDisplay();
 			let shown = true;
+			let prevShown: boolean | undefined;
 			const apply = () => {
 				// If the result is false, set the node's display to none.
 				const value = shown ? display : "none";
@@ -759,14 +943,34 @@ export namespace RendererPlugins {
 			};
 			showAppliers.set(elem, () => {
 				display = readDisplay();
-				apply();
+				if (!pendingLeaves.has(elem)) apply();
 			});
 
 			// Compute the function's result and track dependencies.
 			this.effect(
 				function (this: IRenderer) {
-					shown = Boolean(this.eval(showExpr, { $elem: node }));
-					apply();
+					const next = Boolean(this.eval(showExpr, { $elem: node }));
+					if (prevShown === undefined || next === prevShown) {
+						prevShown = next;
+						shown = next;
+						if (!pendingLeaves.has(elem)) apply();
+						return;
+					}
+					prevShown = next;
+					shown = next;
+					if (next) {
+						const cancelled = cancelLeave(elem);
+						const animate = !cancelled && enter.length > 0 && canAnimate();
+						if (animate) elem.classList?.add(...enter);
+						apply();
+						if (animate) startEnter(elem, enter);
+					} else if (leave.length > 0) {
+						startLeave(elem, leave, () => {
+							if (!shown) apply();
+						});
+					} else {
+						apply();
+					}
 				},
 				{ directive: ":show", element: elem, expression: showExpr },
 			);

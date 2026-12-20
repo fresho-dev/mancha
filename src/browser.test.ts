@@ -1229,4 +1229,303 @@ describe("Issue #65 Browser Reproduction", () => {
 		assert.equal(clone ? getComputedStyle(clone).display : null, "block");
 		assert.equal(document.querySelectorAll("#mancha-runtime-cloak").length, 1);
 	});
+
+	describe("Transitions (:enter, :leave, :move)", () => {
+		let container: HTMLDivElement;
+		let styleEl: HTMLStyleElement;
+		const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+		const waitMs = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+		beforeEach(() => {
+			container = document.createElement("div");
+			document.body.appendChild(container);
+			styleEl = document.createElement("style");
+			styleEl.textContent =
+				".tr-op{opacity:1;transition:opacity 80ms linear}" +
+				".tr-delay{opacity:1;transition:opacity 60ms linear 40ms}" +
+				".tr-mv{height:24px;transition:transform 80ms linear}" +
+				".op-0{opacity:0}" +
+				".noop-cls{outline-offset:1px}";
+			document.head.appendChild(styleEl);
+		});
+
+		afterEach(async () => {
+			await emulateMedia({ reducedMotion: "no-preference" });
+			container.remove();
+			styleEl.remove();
+		});
+
+		it("applies :enter classes on :if insert and removes them next frame", async () => {
+			setInnerHTML(
+				container,
+				`<div id="t-if" class="tr-op" :if="visible" :enter="op-0" :leave="op-0">hi</div>`,
+			);
+			const renderer = new Renderer({ visible: false });
+			await renderer.mount(container);
+
+			await renderer.set("visible", true);
+			const el = container.querySelector("#t-if") as HTMLElement;
+			assert.ok(el, "element should be inserted");
+			assert.ok(el.classList.contains("op-0"), "enter class should be present before rAF");
+			assert.equal(el.hasAttribute(":enter"), false);
+			assert.equal(el.hasAttribute(":leave"), false);
+
+			await nextFrame();
+			assert.equal(el.classList.contains("op-0"), false, "enter class should clear on next frame");
+		});
+
+		it("waits for transitionend before removing :if element and ignores child bubbling", async () => {
+			setInnerHTML(
+				container,
+				`<div id="t-if-leave" class="tr-op" :if="visible" :leave="op-0"><span id="t-child">x</span></div>`,
+			);
+			const renderer = new Renderer({ visible: true });
+			await renderer.mount(container);
+			const el = container.querySelector("#t-if-leave") as HTMLElement;
+			const child = container.querySelector("#t-child") as HTMLElement;
+
+			await renderer.set("visible", false);
+			assert.ok(el.parentNode, "element should stay in DOM during leave");
+			assert.ok(el.classList.contains("op-0"), "leave class should be added");
+
+			child.dispatchEvent(new TransitionEvent("transitionend", { bubbles: true }));
+			assert.ok(el.parentNode, "bubbled child transitionend must not remove parent");
+
+			await waitMs(160);
+			assert.equal(el.parentNode, null, "element should be removed after transitionend");
+			assert.equal(el.classList.contains("op-0"), false, "leave class should be stripped on done");
+		});
+
+		it("falls back to computed duration+delay when transitionend never fires", async () => {
+			setInnerHTML(
+				container,
+				`<div id="t-fallback" class="tr-delay" :if="visible" :leave="noop-cls">hi</div>`,
+			);
+			const renderer = new Renderer({ visible: true });
+			await renderer.mount(container);
+			const el = container.querySelector("#t-fallback") as HTMLElement;
+
+			await renderer.set("visible", false);
+			await waitMs(50);
+			assert.ok(el.parentNode, "element should wait past partial duration+delay");
+
+			await waitMs(140);
+			assert.equal(el.parentNode, null, "fallback timeout should remove element");
+			assert.equal(el.classList.contains("noop-cls"), false);
+		});
+
+		it("removes :if element immediately when no transition duration is set", async () => {
+			setInnerHTML(container, `<div id="t-notr" :if="visible" :leave="op-0">hi</div>`);
+			const renderer = new Renderer({ visible: true });
+			await renderer.mount(container);
+
+			await renderer.set("visible", false);
+			assert.equal(container.querySelector("#t-notr"), null);
+		});
+
+		it("cancels leave when :if is re-entered quickly without duplicating", async () => {
+			setInnerHTML(
+				container,
+				`<div class="t-cancel tr-op" :if="visible" :enter="op-0" :leave="op-0">hi</div>`,
+			);
+			const renderer = new Renderer({ visible: true });
+			await renderer.mount(container);
+
+			await renderer.set("visible", false);
+			const leaving = container.querySelector(".t-cancel") as HTMLElement;
+			assert.ok(leaving.classList.contains("op-0"));
+
+			await renderer.set("visible", true);
+			const nodes = container.querySelectorAll(".t-cancel");
+			assert.equal(nodes.length, 1, "must not duplicate node");
+			assert.equal(nodes[0], leaving);
+			assert.equal(leaving.classList.contains("op-0"), false, "leave class should be cleared");
+
+			await waitMs(160);
+			assert.ok(leaving.parentNode, "cancelled leave must not detach element later");
+		});
+
+		it("cancels pending enter rAF when :if toggles off immediately", async () => {
+			setInnerHTML(
+				container,
+				`<div id="t-ent-off" class="tr-op" :if="visible" :enter="op-0" :leave="op-0">hi</div>`,
+			);
+			const renderer = new Renderer({ visible: false });
+			await renderer.mount(container);
+
+			await renderer.set("visible", true);
+			await renderer.set("visible", false);
+			const el = container.querySelector("#t-ent-off") as HTMLElement;
+			assert.ok(el.classList.contains("op-0"));
+
+			await nextFrame();
+			assert.ok(el.classList.contains("op-0"), "stale enter rAF must not strip leave class");
+
+			await waitMs(160);
+			assert.equal(container.querySelector("#t-ent-off"), null);
+		});
+
+		it("animates :show enter, leave, and interrupted leave", async () => {
+			setInnerHTML(
+				container,
+				`<div id="t-show" class="tr-op" :show="shown" :enter="op-0" :leave="op-0">hi</div>`,
+			);
+			const renderer = new Renderer({ shown: false });
+			await renderer.mount(container);
+			const el = container.querySelector("#t-show") as HTMLElement;
+			assert.equal(el.style.display, "none");
+
+			await renderer.set("shown", true);
+			assert.equal(el.style.display, "");
+			assert.ok(el.classList.contains("op-0"));
+			await nextFrame();
+			assert.equal(el.classList.contains("op-0"), false);
+
+			await renderer.set("shown", false);
+			assert.notEqual(el.style.display, "none", "should remain visible during leave");
+			assert.ok(el.classList.contains("op-0"));
+
+			// Re-show before leave completes.
+			await renderer.set("shown", true);
+			assert.equal(el.classList.contains("op-0"), false);
+			await waitMs(160);
+			assert.notEqual(el.style.display, "none");
+
+			// Leave cleanly to completion.
+			await renderer.set("shown", false);
+			await waitMs(160);
+			assert.equal(el.style.display, "none");
+			assert.equal(el.classList.contains("op-0"), false);
+		});
+
+		it("animates keyed :for enter/leave and reuses node on re-add mid-leave", async () => {
+			setInnerHTML(
+				container,
+				`<div class="k-row tr-op" :for="item in items" :key="item.id" :enter="op-0" :leave="op-0">{{ item.name }}</div>`,
+			);
+			const renderer = new Renderer({ items: [{ id: 1, name: "one" }] });
+			await renderer.mount(container);
+
+			const first = container.querySelector(".k-row") as HTMLElement;
+			assert.equal(first.classList.contains("op-0"), false, "initial mount must not enter-animate");
+
+			// Add new row.
+			await renderer.set("items", [
+				{ id: 1, name: "one" },
+				{ id: 2, name: "two" },
+			]);
+			const rowsAfterAdd = Array.from(container.querySelectorAll(".k-row")) as HTMLElement[];
+			assert.equal(rowsAfterAdd.length, 2);
+			assert.ok(rowsAfterAdd[1].classList.contains("op-0"), "new row should enter with class");
+			assert.equal(rowsAfterAdd[1].hasAttribute("data-m-cloak"), false);
+			await nextFrame();
+			assert.equal(rowsAfterAdd[1].classList.contains("op-0"), false);
+
+			// Remove row 2, then re-add before leave finishes.
+			const row2 = rowsAfterAdd[1];
+			await renderer.set("items", [{ id: 1, name: "one" }]);
+			assert.ok(row2.parentNode, "leaving row should stay in DOM");
+			assert.ok(row2.classList.contains("op-0"));
+
+			await renderer.set("items", [
+				{ id: 1, name: "one" },
+				{ id: 2, name: "two" },
+			]);
+			const rowsAfterReadd = Array.from(container.querySelectorAll(".k-row")) as HTMLElement[];
+			assert.equal(rowsAfterReadd.length, 2, "must not duplicate re-added row");
+			assert.equal(rowsAfterReadd[1], row2, "must reuse leaving row DOM node");
+			assert.equal(row2.classList.contains("op-0"), false);
+
+			await waitMs(160);
+			assert.equal(container.querySelectorAll(".k-row").length, 2);
+
+			// Remove row 2 and let leave finish.
+			await renderer.set("items", [{ id: 1, name: "one" }]);
+			await waitMs(160);
+			assert.equal(container.querySelectorAll(".k-row").length, 1);
+		});
+
+		it("applies FLIP move transform on keyed :for reorder with :move and clears next frame", async () => {
+			setInnerHTML(
+				container,
+				`<div class="m-row tr-mv" :for="item in items" :key="item.id" :move>{{ item.name }}</div>`,
+			);
+			const renderer = new Renderer({
+				items: [
+					{ id: "a", name: "A" },
+					{ id: "b", name: "B" },
+				],
+			});
+			await renderer.mount(container);
+
+			const [a, b] = Array.from(container.querySelectorAll(".m-row")) as HTMLElement[];
+			assert.equal(a.hasAttribute(":move"), false);
+
+			await renderer.set("items", [
+				{ id: "b", name: "B" },
+				{ id: "a", name: "A" },
+			]);
+			assert.equal(a.style.transform, "translate(0px, -24px)");
+			assert.equal(b.style.transform, "translate(0px, 24px)");
+			assert.equal(a.style.transition, "none");
+
+			await nextFrame();
+			assert.equal(a.style.transform, "");
+			assert.equal(b.style.transform, "");
+			assert.equal(a.style.transition, "");
+		});
+
+		it("preserves original inline styles across rapid double FLIP reorders", async () => {
+			setInnerHTML(
+				container,
+				`<div class="rf-row tr-mv" :for="item in items" :key="item.id" :move>{{ item.id }}</div>`,
+			);
+			const renderer = new Renderer({ items: [{ id: "a" }, { id: "b" }, { id: "c" }] });
+			await renderer.mount(container);
+
+			const [a] = Array.from(container.querySelectorAll(".rf-row")) as HTMLElement[];
+			a.style.transition = "transform 80ms linear";
+
+			await renderer.set("items", [{ id: "b" }, { id: "a" }, { id: "c" }]);
+			assert.equal(a.style.transition, "none");
+			// Second reorder before rAF clears the first FLIP.
+			await renderer.set("items", [{ id: "b" }, { id: "c" }, { id: "a" }]);
+			assert.equal(a.style.transition, "none");
+			assert.equal(a.style.transform, "translate(0px, -48px)");
+
+			await nextFrame();
+			assert.equal(a.style.transform, "");
+			assert.equal(a.style.transition, "transform 80ms linear");
+		});
+
+		it("skips enter, leave, and FLIP under prefers-reduced-motion: reduce", async () => {
+			await emulateMedia({ reducedMotion: "reduce" });
+			setInnerHTML(
+				container,
+				`<div id="rm-if" class="tr-op" :if="vis" :enter="op-0" :leave="op-0">if</div>` +
+					`<div class="rm-row tr-mv" :for="item in items" :key="item.id" :enter="op-0" :leave="op-0">{{ item.id }}</div>`,
+			);
+			const renderer = new Renderer({
+				vis: false,
+				items: [{ id: "a" }, { id: "b" }],
+			});
+			await renderer.mount(container);
+
+			await renderer.set("vis", true);
+			const rmIf = container.querySelector("#rm-if") as HTMLElement;
+			assert.equal(rmIf.classList.contains("op-0"), false);
+
+			await renderer.set("vis", false);
+			assert.equal(
+				container.querySelector("#rm-if"),
+				null,
+				"reduced motion must remove immediately",
+			);
+
+			await renderer.set("items", [{ id: "b" }, { id: "a" }]);
+			const [b, a] = Array.from(container.querySelectorAll(".rm-row")) as HTMLElement[];
+			assert.equal(a.style.transform, "");
+			assert.equal(b.style.transform, "");
+		});
+	});
 });
