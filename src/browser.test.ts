@@ -1234,7 +1234,11 @@ describe("Issue #65 Browser Reproduction", () => {
 		let container: HTMLDivElement;
 		let styleEl: HTMLStyleElement;
 		const waitMs = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
-		const nextFrame = () => new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+		// Animations start on the next frame, which headless Chromium can delay well past their duration.
+		const settle = async () => {
+			await Promise.allSettled(document.getAnimations().map((a) => a.finished));
+			await waitMs(0);
+		};
 
 		beforeEach(() => {
 			container = document.createElement("div");
@@ -1293,11 +1297,23 @@ describe("Issue #65 Browser Reproduction", () => {
 			assert.ok(el.parentNode, "element should stay in DOM during leave");
 			assert.equal(el.getAnimations().length, 2, "both opacity and transform transitions active");
 
-			await waitMs(120);
+			const [fast] = el
+				.getAnimations()
+				.sort(
+					(x, y) =>
+						Number(x.effect?.getComputedTiming().endTime) -
+						Number(y.effect?.getComputedTiming().endTime),
+				);
+			await fast.finished;
+			await waitMs(0);
 			assert.ok(el.parentNode, "must not cut leave short after faster 60ms opacity transition");
 
-			await waitMs(180);
-			assert.equal(el.parentNode, null, "element should be removed after slower 220ms transition");
+			await settle();
+			assert.equal(
+				el.isConnected,
+				false,
+				"element should be removed after slower 220ms transition",
+			);
 		});
 
 		it("supports keyframe animation on leave", async () => {
@@ -1310,8 +1326,8 @@ describe("Issue #65 Browser Reproduction", () => {
 			assert.ok(el.parentNode, "element should stay in DOM during keyframe leave");
 			assert.ok(el.getAnimations().length > 0);
 
-			await waitMs(160);
-			assert.equal(el.parentNode, null, "element should be removed after keyframe animation");
+			await settle();
+			assert.equal(el.isConnected, false, "element should be removed after keyframe animation");
 		});
 
 		it("removes :if element immediately when leave classes animate nothing", async () => {
@@ -1353,7 +1369,7 @@ describe("Issue #65 Browser Reproduction", () => {
 			assert.equal(nodes[0], leaving);
 			assert.equal(leaving.classList.contains("op-0"), false, "leave class should be cleared");
 
-			await waitMs(160);
+			await settle();
 			assert.ok(leaving.parentNode, "cancelled leave must not detach element later");
 		});
 
@@ -1379,12 +1395,12 @@ describe("Issue #65 Browser Reproduction", () => {
 			// Re-show before leave completes.
 			await renderer.set("shown", true);
 			assert.equal(el.classList.contains("op-0"), false);
-			await waitMs(160);
+			await settle();
 			assert.notEqual(el.style.display, "none");
 
 			// Leave cleanly to completion.
 			await renderer.set("shown", false);
-			await waitMs(160);
+			await settle();
 			assert.equal(el.style.display, "none");
 			assert.equal(el.classList.contains("op-0"), false);
 		});
@@ -1401,7 +1417,7 @@ describe("Issue #65 Browser Reproduction", () => {
 				{ id: 1, done: false },
 				{ id: 2, done: false },
 			]);
-			await waitMs(160);
+			await settle();
 			const row2 = container.querySelectorAll(".row")[1] as HTMLElement;
 			assert.equal(getComputedStyle(row2).opacity, "1");
 
@@ -1409,7 +1425,7 @@ describe("Issue #65 Browser Reproduction", () => {
 				{ id: 1, done: false },
 				{ id: 2, done: true },
 			]);
-			await waitMs(160);
+			await settle();
 			assert.equal(row2.classList.contains("done"), true);
 			assert.equal(row2.classList.contains("op-0"), false, "enter class must not reappear");
 			assert.equal(getComputedStyle(row2).opacity, "1", "row must not stick at opacity 0");
@@ -1433,7 +1449,7 @@ describe("Issue #65 Browser Reproduction", () => {
 				assert.ok(el.classList.contains("op-0"), `${el.id} must keep leave class`);
 				assert.ok(el.getAnimations().length > 0, `${el.id} must stay animating during leave`);
 			}
-			await waitMs(160);
+			await settle();
 			assert.equal(container.querySelector("#c-if"), null);
 			assert.equal(container.querySelector("#c-attr"), null);
 			assert.equal(cShow.style.display, "none");
@@ -1458,7 +1474,7 @@ describe("Issue #65 Browser Reproduction", () => {
 			);
 			assert.deepEqual(order, ["A", "B", "C"], "leaving row B must stay between A and C");
 
-			await waitMs(160);
+			await settle();
 			const finalOrder = Array.from(container.querySelectorAll(".pos-row")).map((el) =>
 				el.textContent?.trim(),
 			);
@@ -1479,7 +1495,7 @@ describe("Issue #65 Browser Reproduction", () => {
 			);
 			assert.deepEqual(order, ["A", "B", "C", "C"], "leaving rows must not jump past new row");
 
-			await waitMs(160);
+			await settle();
 			const finalOrder = Array.from(container.querySelectorAll(".upos-row")).map((el) =>
 				el.textContent?.trim(),
 			);
@@ -1505,7 +1521,7 @@ describe("Issue #65 Browser Reproduction", () => {
 			assert.equal(rowsAfterAdd.length, 2);
 			assert.ok(rowsAfterAdd[1].getAnimations().length > 0, "new row should enter-animate");
 			assert.equal(rowsAfterAdd[1].hasAttribute("data-m-cloak"), false);
-			await waitMs(160);
+			await settle();
 
 			// Remove row 2, then re-add before leave finishes: fresh row alongside leaving row.
 			const oldRow2 = rowsAfterAdd[1];
@@ -1520,10 +1536,10 @@ describe("Issue #65 Browser Reproduction", () => {
 			assert.equal(rowsAfterReadd.length, 3, "re-added key creates fresh row while old leaves");
 			assert.notEqual(rowsAfterReadd[2], oldRow2);
 
-			await waitMs(160);
+			await settle();
 			const settled = Array.from(container.querySelectorAll(".k-row")) as HTMLElement[];
 			assert.equal(settled.length, 2);
-			assert.equal(oldRow2.parentNode, null);
+			assert.equal(oldRow2.isConnected, false);
 		});
 
 		it("animates FLIP shifts on reorder, insert, and absolute leave (Bug 4)", async () => {
@@ -1544,20 +1560,20 @@ describe("Issue #65 Browser Reproduction", () => {
 			const animB = b.getAnimations()[0];
 			assert.ok(animA && animB, "reordered rows should animate via WAAPI");
 			assert.equal(animA.effect?.getComputedTiming().easing, "cubic-bezier(0.2, 0.8, 0.2, 1)");
-			await waitMs(160);
+			await settle();
 
 			// Insert at start: [B, A] -> [X, B, A] shifts B and A down.
 			await renderer.set("items", ["X", "B", "A"]);
 			assert.ok(b.getAnimations().length > 0, "B must FLIP-animate when shifted by inserted X");
 			assert.ok(a.getAnimations().length > 0, "A must FLIP-animate when shifted by inserted X");
-			await waitMs(160);
+			await settle();
 
 			// Remove with absolute leave: [X, B, A] -> [X, A] shifts A up immediately.
 			await renderer.set("items", ["X", "A"]);
 			assert.ok(a.getAnimations().length > 0, "A must FLIP-animate when B leaves out of flow");
 			assert.ok(b.parentNode, "B should still be fading out");
-			await waitMs(160);
-			assert.equal(b.parentNode, null);
+			await settle();
+			assert.equal(b.isConnected, false);
 		});
 
 		it("stacks additive FLIP animations on rapid double reorder and preserves class transform", async () => {
@@ -1578,8 +1594,7 @@ describe("Issue #65 Browser Reproduction", () => {
 				"add",
 				"composite add preserves CSS class transform",
 			);
-			await nextFrame();
-			await waitMs(160);
+			await settle();
 			assert.equal(a.style.transform, "");
 		});
 
