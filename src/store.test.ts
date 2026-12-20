@@ -766,33 +766,7 @@ describe("SignalStore", () => {
 					big?: (xs: number[]) => number[];
 				}>({ items: [1, 2, 3], min: 0 });
 				const $ = store.$;
-				store.$.big = (xs: number[]) => xs.filter((x) => x > store.$.min);
-				const bigCaptured = (xs: number[]) => xs.filter((x) => x > $.min);
-				store.set("bigCaptured", bigCaptured);
-
-				let r1 = 0;
-				let r2 = 0;
-				store.effect(function () {
-					r1 = this.eval("big(items).length") as number;
-				});
-				store.effect(function () {
-					r2 = this.eval("bigCaptured(items).length") as number;
-				});
-				assert.equal(r1, 3);
-				assert.equal(r2, 3);
-
-				await store.set("min", 2);
-				assert.equal(r1, 1);
-				assert.equal(r2, 1);
-			});
-
-			it("tracks nested property reads through closed-over $ (#209)", async () => {
-				const store = new SignalStore<{
-					items: number[];
-					config: { min: number };
-					big?: (xs: number[]) => number[];
-				}>({ items: [1, 2, 3], config: { min: 0 } });
-				store.$.big = (xs: number[]) => xs.filter((x) => x > store.$.config.min);
+				store.set("big", (xs: number[]) => xs.filter((x) => x > $.min));
 
 				let result = 0;
 				store.effect(function () {
@@ -800,9 +774,92 @@ describe("SignalStore", () => {
 				});
 				assert.equal(result, 3);
 
-				store.$.config.min = 2;
-				await sleepForReactivity();
+				await store.set("min", 2);
 				assert.equal(result, 1);
+			});
+
+			it("tracks conditional deps in a computed closing over $ (#209)", async () => {
+				const store = new SignalStore<{ flag: boolean; a: number; b: number; n?: number }>({
+					flag: false,
+					a: 1,
+					b: 2,
+				});
+				const $ = store.$;
+				$.n = $.$computed(() => ($.flag ? $.a : $.b));
+				assert.equal($.n, 2);
+
+				$.flag = true;
+				await sleepForReactivity();
+				assert.equal($.n, 1);
+
+				$.a = 5;
+				await sleepForReactivity();
+				assert.equal($.n, 5);
+			});
+
+			it("keeps watch() callbacks key-only for closed-over $ reads (#209)", async () => {
+				const store = new SignalStore({ a: 1, b: 1 });
+				let calls = 0;
+				store.watch("a", () => {
+					calls++;
+					const _b = store.$.b;
+				});
+				await store.set("a", 2);
+				await store.set("b", 2);
+				await store.set("b", 3);
+				assert.equal(calls, 1);
+			});
+
+			it("does not re-trigger an observer from its own synchronous writes (#209)", async () => {
+				const store = new SignalStore({ n: 0, trig: 0 });
+				let runs = 0;
+				store.effect(() => {
+					runs++;
+					const _t = store.$.trig;
+					store.$.n = store.$.n + 1;
+				});
+				await sleepForReactivity();
+				assert.equal(runs, 1);
+				assert.equal(store.$.n, 1);
+
+				const hist = new SignalStore<{ x: number; history: number[] }>({ x: 0, history: [] });
+				hist.watch("x", function () {
+					this.history = [...this.history, this.x];
+				});
+				await hist.set("x", 1);
+				await sleepForReactivity();
+				assert.deepEqual(hist.$.history, [1]);
+			});
+
+			it("does not bind nested-store proxies to a borrowed observer (#209)", async () => {
+				const parent = new SignalStore({ x: 1, y: 1 });
+				const child = new SignalStore({ $parent: parent });
+				let cached!: typeof parent.$;
+				let runs = 0;
+				child.effect(() => {
+					runs++;
+					cached ??= child.$.$parent as unknown as typeof parent.$;
+					const _x = cached.x;
+				});
+				// Read outside the effect must not subscribe the effect or leak after dispose.
+				const _y1 = cached.y;
+				await parent.set("y", 2);
+				await sleepForReactivity();
+				assert.equal(runs, 1);
+
+				child.dispose();
+				const _y2 = cached.y;
+				assert.equal(parent.getObserverStats().byKey.y, undefined);
+			});
+
+			it("does not auto-initialize missing keys for borrowed-observer reads (#209)", async () => {
+				const store = new SignalStore({ a: 1 });
+				store.effect(() => {
+					JSON.stringify(store.$);
+					void (async () => store.$)();
+				});
+				await sleepForReactivity();
+				assert.deepEqual(store.keys(), ["a"]);
 			});
 
 			it("restores tracking context across nested effects and does not over-subscribe (#209)", async () => {

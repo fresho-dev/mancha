@@ -216,7 +216,8 @@ callback and keep the value out of the store.
 > Writes made by an observer's synchronous body are ignored, so the common case
 > of incidental self-writes is safe, but a write from an observer's asynchronous
 > tail is indistinguishable from an outside write and will re-trigger that
-> observer in a loop.
+> observer in a loop. This includes async helpers called from a template or
+> effect that read a key through `$` before an `await` and write it after.
 
 The same goes for observers that wake each other in a loop, which renders for as
 long as the page is open without ever being slow enough to notice. A settled page
@@ -307,7 +308,7 @@ There are three ways to derive values in templates:
 
 ### JavaScript API
 
-When working with the renderer directly in JavaScript, you can use either arrow functions with `$` or traditional `function()` syntax with `this`:
+When working with the renderer directly in JavaScript, you can use either arrow functions with `$` or traditional `function()` syntax with `this`. Reads through a closed-over `$` only track keys that already exist; missing keys are not auto-initialized as they are on `this` inside an effect.
 
 ```js
 const { $ } = Mancha;
