@@ -57,6 +57,13 @@ const RADII: { [key: string]: string } = {
 	full: "9999px",
 };
 
+const CURSORS =
+	"auto default pointer wait text move help not-allowed none context-menu progress cell crosshair vertical-text alias copy no-drop grab grabbing all-scroll col-resize row-resize n-resize e-resize s-resize w-resize ne-resize nw-resize se-resize sw-resize ew-resize ns-resize nesw-resize nwse-resize zoom-in zoom-out".split(
+		" ",
+	);
+const TOUCH_ACTIONS =
+	"auto none pan-x pan-left pan-right pan-y pan-up pan-down pinch-zoom manipulation".split(" ");
+
 export const PROPS_CUSTOM: { [key: string]: string } = {
 	// Based on https://tailwindcss.com.
 	// Font family.
@@ -274,9 +281,9 @@ export const PROPS_CUSTOM: { [key: string]: string } = {
 	// Z-index.
 	"z-auto": "z-index: auto",
 	// Cursors.
-	"cursor-pointer": "cursor: pointer",
-	"cursor-wait": "cursor: wait",
-	"cursor-not-allowed": "cursor: not-allowed",
+	...Object.fromEntries(CURSORS.map((v) => [`cursor-${v}`, `cursor: ${v}`])),
+	// Touch action (plain declarations; pan axes do not compose via CSS vars).
+	...Object.fromEntries(TOUCH_ACTIONS.map((v) => [`touch-${v}`, `touch-action: ${v}`])),
 	// User selection.
 	"select-none": "user-select: none",
 	"select-all": "user-select: all",

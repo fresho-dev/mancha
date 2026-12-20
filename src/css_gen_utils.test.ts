@@ -328,6 +328,74 @@ describe("CSS Generation Utils", () => {
 			}
 		});
 
+		it("includes touch-action utilities", () => {
+			const css = rules();
+			for (const value of [
+				"auto",
+				"none",
+				"pan-x",
+				"pan-left",
+				"pan-right",
+				"pan-y",
+				"pan-up",
+				"pan-down",
+				"pinch-zoom",
+				"manipulation",
+			]) {
+				assert.ok(
+					css.includes(`.touch-${value} { touch-action: ${value} }`),
+					`Should include touch-${value}`,
+				);
+			}
+		});
+
+		it("includes full Tailwind cursor utility set", () => {
+			const css = rules();
+			for (const value of [
+				"auto",
+				"default",
+				"pointer",
+				"wait",
+				"text",
+				"move",
+				"help",
+				"not-allowed",
+				"none",
+				"context-menu",
+				"progress",
+				"cell",
+				"crosshair",
+				"vertical-text",
+				"alias",
+				"copy",
+				"no-drop",
+				"grab",
+				"grabbing",
+				"all-scroll",
+				"col-resize",
+				"row-resize",
+				"n-resize",
+				"e-resize",
+				"s-resize",
+				"w-resize",
+				"ne-resize",
+				"nw-resize",
+				"se-resize",
+				"sw-resize",
+				"ew-resize",
+				"ns-resize",
+				"nesw-resize",
+				"nwse-resize",
+				"zoom-in",
+				"zoom-out",
+			]) {
+				assert.ok(
+					css.includes(`.cursor-${value} { cursor: ${value} }`),
+					`Should include cursor-${value}`,
+				);
+			}
+		});
+
 		it("includes float, clear, break and list-item utilities", () => {
 			const css = rules();
 			for (const rule of [
