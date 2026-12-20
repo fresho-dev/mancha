@@ -41,6 +41,26 @@
   ```html
   <div :data="{visible: true}" :if="visible">Content</div>
   ```
+- `:enter` and `:leave` add static, space-separated transition classes when `:for`, `:if`, or `:show` inserts, removes, or toggles an element. They animate via the element's own CSS transitions or keyframe animations. Re-entering an `:if` or `:show` element before its leave finishes cancels the leave; on a keyed `:for`, a key re-added mid-leave renders a fresh row while the old one finishes leaving. Animations are skipped under `prefers-reduced-motion: reduce` and in non-browser/SSR environments.
+  - On a keyed `:for`, `:enter`, `:leave`, or the boolean `:move` attribute animates surviving rows with FLIP when reordered or shifted. Include `absolute` in `:leave` (e.g. `:leave="opacity-0 absolute"`) so siblings slide immediately while the leaving row fades out.
+  - Limits: on an element with both `:for` and `:if`, `:enter`/`:leave` apply to the `:for` rows, not `:if`. FLIP offsets are in viewport space, so they are off inside scaled or transformed containers.
+  ```html
+  <ul>
+  	<li
+  		:for="todo in items"
+  		:key="todo.id"
+  		class="transition-all duration-200"
+  		:enter="opacity-0"
+  		:leave="opacity-0 absolute"
+  	>
+  		{{ todo.text }}
+  	</li>
+  </ul>
+  ```
+  ```html
+  <!-- FLIP-only reorder without enter/leave classes -->
+  <li :for="item in items" :key="item.id" :move class="transition-transform">{{ item.text }}</li>
+  ```
 - `:class` appends rendered text to existing class attribute
   ```html
   <span :class="error ? 'red' : 'blue'" class="text-xl">...</span>

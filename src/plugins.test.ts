@@ -1587,6 +1587,16 @@ export function testSuite(ctor: new (data?: StoreState) => IRenderer): void {
 				});
 			});
 
+			it("drops trailing unkeyed rows whose item equals undefined", async () => {
+				const renderer = new ctor();
+				const fragment = renderer.parseHTML(`<div :for="item in items">x</div>`);
+				const parent = fragment.firstChild?.parentNode;
+				renderer.set("items", [undefined, undefined]);
+				await renderer.mount(fragment);
+				await renderer.set("items", [undefined]);
+				assert.equal(Array.from(parent?.childNodes || []).slice(1).length, 1);
+			});
+
 			it("container that updates items", async () => {
 				const renderer = new ctor();
 				const html = `<div :for="item in items">{{ item }}</div>`;
@@ -5264,6 +5274,49 @@ export function testSuite(ctor: new (data?: StoreState) => IRenderer): void {
 
 				const node = fragment.firstChild as Element;
 				assert.equal(getAttribute(node, "class"), "a b dyn");
+			});
+		});
+
+		describe(":enter / :leave / :move (non-animated fallback)", () => {
+			it("strips :enter/:leave/:move and toggles :if, :show, and :for normally", async () => {
+				const findByClass = (root: Node, cls: string): Element | undefined =>
+					Array.from(traverse(root)).find((n) =>
+						getAttribute(n as Element, "class")
+							?.split(/\s+/)
+							.includes(cls),
+					) as Element | undefined;
+
+				const renderer = new ctor({ show: true, ifOn: true, items: [{ id: 1, name: "a" }] });
+				const html =
+					`<div class="if-el" :if="ifOn" :enter="opacity-0" :leave="opacity-0">if</div>` +
+					`<div class="show-el" :show="show" :enter="opacity-0" :leave="opacity-0">show</div>` +
+					`<span class="row" :for="item in items" :key="item.id" :enter="opacity-0" :leave="opacity-0" :move>{{ item.name }}</span>`;
+				const fragment = renderer.parseHTML(html);
+				await renderer.mount(fragment);
+
+				const ifEl = findByClass(fragment, "if-el") as Element;
+				const showEl = findByClass(fragment, "show-el") as Element;
+				const row = findByClass(fragment, "row") as Element;
+				for (const el of [ifEl, showEl, row]) {
+					assert.equal(getAttribute(el, ":enter"), null);
+					assert.equal(getAttribute(el, ":leave"), null);
+					assert.equal(getAttribute(el, ":move"), null);
+				}
+
+				await renderer.set("ifOn", false);
+				assert.equal(findByClass(fragment, "if-el"), undefined);
+				await renderer.set("ifOn", true);
+				assert.ok(findByClass(fragment, "if-el"));
+
+				await renderer.set("show", false);
+				const style = (showEl as HTMLElement).style?.display || getAttribute(showEl, "style") || "";
+				assert.ok(style.includes("none"));
+
+				await renderer.set("items", [
+					{ id: 2, name: "b" },
+					{ id: 1, name: "a" },
+				]);
+				assert.ok(getTextContent(fragment as unknown as Element)?.includes("ba"));
 			});
 		});
 	});
