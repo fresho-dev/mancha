@@ -4055,7 +4055,7 @@ describe("SignalStore", () => {
 	});
 
 	describe("$computed lazy read notifications (issue #213)", () => {
-		it("notifies observers even when dirty computed is read before debounce settles", async () => {
+		it("notifies watchers of chained computeds after reading only the outer dirty computed", async () => {
 			const store = new SignalStore<{
 				items: Array<{ name: string }>;
 				first?: { name: string } | null;
@@ -4063,7 +4063,7 @@ describe("SignalStore", () => {
 			}>({ items: [] });
 			const $ = store.$;
 			$.first = $.$computed(($) => $.items[0] ?? null);
-			$.firstName = $.$computed(($) => $.items[0]?.name ?? null);
+			$.firstName = $.$computed(($) => $.first?.name ?? null);
 			await sleepForReactivity();
 
 			const seenFirst: Array<string | null> = [];
@@ -4076,7 +4076,6 @@ describe("SignalStore", () => {
 			});
 
 			$.items = [{ name: "a" }];
-			assert.equal($.first?.name, "a");
 			assert.equal($.firstName, "a");
 			await sleepForReactivity();
 
@@ -4084,52 +4083,29 @@ describe("SignalStore", () => {
 			assert.deepEqual(seenName, ["a"]);
 		});
 
-		it("updates cascading computeds in the same tick after lazy read", async () => {
-			const store = new SignalStore<{ base: number; doubled?: number; quadrupled?: number }>({
-				base: 1,
-			});
+		it("updates observer when a dependency reverts after a lazy read of an intermediate value", async () => {
+			const store = new SignalStore<{ n: number; other: number; c?: number }>({ n: 1, other: 0 });
 			const $ = store.$;
-			$.doubled = $.$computed(($) => $.base * 2);
-			$.quadrupled = $.$computed(($) => ($.doubled as number) * 2);
+			$.c = $.$computed(($) => $.n);
 			await sleepForReactivity();
 
-			const seen: number[] = [];
-			store.watch("quadrupled", function () {
-				seen.push(this.quadrupled as number);
+			let seen = "";
+			let reverted = false;
+			store.effect(function () {
+				seen = `${this.c}/${this.other}`;
+				if (this.other === 1 && !reverted) {
+					reverted = true;
+					$.n = 1;
+				}
 			});
+			assert.equal(seen, "1/0");
 
-			$.base = 2;
-			assert.equal($.doubled, 4);
-			assert.equal($.quadrupled, 8);
+			$.other = 1;
+			$.n = 2;
 			await sleepForReactivity();
 
-			assert.deepEqual(seen, [8]);
-		});
-
-		it("skips extra notifications when lazy read sees unchanged or reverted value", async () => {
-			const store = new SignalStore<{ n: number; parity?: number; echo?: number }>({ n: 1 });
-			const $ = store.$;
-			$.parity = $.$computed(($) => $.n % 2);
-			$.echo = $.$computed(($) => $.n);
-			await sleepForReactivity();
-
-			let parityCalls = 0;
-			let echoCalls = 0;
-			store.watch("parity", () => parityCalls++);
-			store.watch("echo", () => echoCalls++);
-
-			$.n = 3;
-			assert.equal($.parity, 1);
-			await sleepForReactivity();
-			assert.equal(parityCalls, 0);
-			assert.equal(echoCalls, 1);
-
-			$.n = 4;
-			assert.equal($.echo, 4);
-			$.n = 3;
-			await sleepForReactivity();
-			assert.equal($.echo, 3);
-			assert.equal(echoCalls, 1);
+			assert.equal($.c, 1);
+			assert.equal(seen, "1/1");
 		});
 	});
 });

@@ -1286,16 +1286,18 @@ export function testSuite(ctor: new (data?: StoreState) => IRenderer): void {
 				assert.equal(getTextContent(fragment.firstChild as Element), "12");
 			});
 
-			it("updates template bindings after reading dirty computeds from JS (#213)", async () => {
+			it("updates template bindings and sync JS reads for computeds defined before mount (#213)", async () => {
 				const renderer = new ctor({ items: [] });
-				const html = `<div><p>{{ first?.name }}</p><p>{{ firstName }}</p><p>{{ firstCopy?.name }}</p></div>`;
+				const $ = renderer.$;
+				let runs = 0;
+				$.first = $.$computed(($) => {
+					runs++;
+					return $.items[0] ?? null;
+				});
+				$.firstName = $.$computed(($) => $.items[0]?.name ?? null);
+				const html = `<div><p>{{ first?.name }}</p><p>{{ firstName }}</p></div>`;
 				const fragment = renderer.parseHTML(html);
 				await renderer.mount(fragment);
-
-				const $ = renderer.$;
-				$.first = $.$computed(($) => $.items[0] ?? null);
-				$.firstName = $.$computed(($) => $.items[0]?.name ?? null);
-				$.firstCopy = $.$computed(($) => ($.items[0] ? { ...$.items[0] } : null));
 				await sleepForReactivity();
 
 				$.items = [{ name: "a" }];
@@ -1306,7 +1308,43 @@ export function testSuite(ctor: new (data?: StoreState) => IRenderer): void {
 				const ps = (fragment.firstChild as Element).children;
 				assert.equal(getTextContent(ps[0]), "a");
 				assert.equal(getTextContent(ps[1]), "a");
-				assert.equal(getTextContent(ps[2]), "a");
+
+				const runsBefore = runs;
+				$.items = [{ name: "b" }];
+				await sleepForReactivity();
+				assert.equal(runs - runsBefore, 1, "computed should run once per change under renderer");
+				assert.equal(getTextContent(ps[0]), "b");
+				assert.equal(getTextContent(ps[1]), "b");
+			});
+
+			it("updates template binding when a dependency reverts after a lazy intermediate read", async () => {
+				const renderer = new ctor({ n: 1, other: 0 });
+				const $ = renderer.$;
+				$.c = $.$computed(($) => $.n);
+				const fragment = renderer.parseHTML(`<div><p>{{ c }}/{{ other }}</p></div>`);
+				await renderer.mount(fragment);
+				await sleepForReactivity();
+
+				const p = (fragment.firstChild as Element).firstChild as Element;
+				assert.equal(getTextContent(p), "1/0");
+
+				let intermediate: string | null = null;
+				let reverted = false;
+				renderer.watch("other", () => {
+					if (!reverted) {
+						reverted = true;
+						intermediate = getTextContent(p);
+						$.n = 1;
+					}
+				});
+
+				$.other = 1;
+				$.n = 2;
+				await sleepForReactivity();
+
+				assert.equal(intermediate, "2/1");
+				assert.equal($.c, 1);
+				assert.equal(getTextContent(p), "1/1");
 			});
 		});
 
