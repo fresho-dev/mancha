@@ -1285,6 +1285,29 @@ export function testSuite(ctor: new (data?: StoreState) => IRenderer): void {
 				await renderer.set("base", 3);
 				assert.equal(getTextContent(fragment.firstChild as Element), "12");
 			});
+
+			it("updates template bindings after reading dirty computeds from JS (#213)", async () => {
+				const renderer = new ctor({ items: [] });
+				const html = `<div><p>{{ first?.name }}</p><p>{{ firstName }}</p><p>{{ firstCopy?.name }}</p></div>`;
+				const fragment = renderer.parseHTML(html);
+				await renderer.mount(fragment);
+
+				const $ = renderer.$;
+				$.first = $.$computed(($) => $.items[0] ?? null);
+				$.firstName = $.$computed(($) => $.items[0]?.name ?? null);
+				$.firstCopy = $.$computed(($) => ($.items[0] ? { ...$.items[0] } : null));
+				await sleepForReactivity();
+
+				$.items = [{ name: "a" }];
+				assert.equal(($.first as { name: string } | null)?.name, "a");
+				assert.equal($.firstName, "a");
+				await sleepForReactivity();
+
+				const ps = (fragment.firstChild as Element).children;
+				assert.equal(getTextContent(ps[0]), "a");
+				assert.equal(getTextContent(ps[1]), "a");
+				assert.equal(getTextContent(ps[2]), "a");
+			});
 		});
 
 		describe("$computed with simpler syntax", () => {

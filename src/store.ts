@@ -649,6 +649,8 @@ export class SignalStore<T extends StoreState = StoreState> {
 		};
 		this._store.set(key, marker);
 
+		let notified: R | undefined;
+
 		// Define the effect function that will update the marker.
 		const effectFn = function (this: ReactiveContext<T>) {
 			// Track computed depth for write guard warnings.
@@ -657,10 +659,10 @@ export class SignalStore<T extends StoreState = StoreState> {
 				// Pass `this` as both the context and first argument, so arrow functions
 				// can receive the reactive proxy as `$` parameter.
 				const result = computedFn.call(this, this);
-				const oldValue = marker.value;
-				// Only notify if value actually changed.
-				if (oldValue !== result) {
-					marker.value = result;
+				marker.value = result;
+				// Compare against the last value observers saw, not marker.value which lazy reads update.
+				if (notified !== result) {
+					notified = result;
 					// Synchronously invoke observers of the computed key to ensure
 					// cascading computed values update in the same tick.
 					const owner = getAncestorKeyStore(store, key);

@@ -4053,4 +4053,83 @@ describe("SignalStore", () => {
 			assert.equal(resultCount, initial + 1, "result should recompute exactly once");
 		});
 	});
+
+	describe("$computed lazy read notifications (issue #213)", () => {
+		it("notifies observers even when dirty computed is read before debounce settles", async () => {
+			const store = new SignalStore<{
+				items: Array<{ name: string }>;
+				first?: { name: string } | null;
+				firstName?: string | null;
+			}>({ items: [] });
+			const $ = store.$;
+			$.first = $.$computed(($) => $.items[0] ?? null);
+			$.firstName = $.$computed(($) => $.items[0]?.name ?? null);
+			await sleepForReactivity();
+
+			const seenFirst: Array<string | null> = [];
+			const seenName: Array<string | null> = [];
+			store.watch("first", function () {
+				seenFirst.push((this.first as { name: string } | null)?.name ?? null);
+			});
+			store.watch("firstName", function () {
+				seenName.push(this.firstName as string | null);
+			});
+
+			$.items = [{ name: "a" }];
+			assert.equal($.first?.name, "a");
+			assert.equal($.firstName, "a");
+			await sleepForReactivity();
+
+			assert.deepEqual(seenFirst, ["a"]);
+			assert.deepEqual(seenName, ["a"]);
+		});
+
+		it("updates cascading computeds in the same tick after lazy read", async () => {
+			const store = new SignalStore<{ base: number; doubled?: number; quadrupled?: number }>({
+				base: 1,
+			});
+			const $ = store.$;
+			$.doubled = $.$computed(($) => $.base * 2);
+			$.quadrupled = $.$computed(($) => ($.doubled as number) * 2);
+			await sleepForReactivity();
+
+			const seen: number[] = [];
+			store.watch("quadrupled", function () {
+				seen.push(this.quadrupled as number);
+			});
+
+			$.base = 2;
+			assert.equal($.doubled, 4);
+			assert.equal($.quadrupled, 8);
+			await sleepForReactivity();
+
+			assert.deepEqual(seen, [8]);
+		});
+
+		it("skips extra notifications when lazy read sees unchanged or reverted value", async () => {
+			const store = new SignalStore<{ n: number; parity?: number; echo?: number }>({ n: 1 });
+			const $ = store.$;
+			$.parity = $.$computed(($) => $.n % 2);
+			$.echo = $.$computed(($) => $.n);
+			await sleepForReactivity();
+
+			let parityCalls = 0;
+			let echoCalls = 0;
+			store.watch("parity", () => parityCalls++);
+			store.watch("echo", () => echoCalls++);
+
+			$.n = 3;
+			assert.equal($.parity, 1);
+			await sleepForReactivity();
+			assert.equal(parityCalls, 0);
+			assert.equal(echoCalls, 1);
+
+			$.n = 4;
+			assert.equal($.echo, 4);
+			$.n = 3;
+			await sleepForReactivity();
+			assert.equal($.echo, 3);
+			assert.equal(echoCalls, 1);
+		});
+	});
 });
