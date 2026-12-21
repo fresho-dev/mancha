@@ -1294,27 +1294,25 @@ export function testSuite(ctor: new (data?: StoreState) => IRenderer): void {
 					runs++;
 					return $.items[0] ?? null;
 				});
-				$.firstName = $.$computed(($) => $.items[0]?.name ?? null);
-				const html = `<div><p>{{ first?.name }}</p><p>{{ firstName }}</p></div>`;
+				const html = `<div><p>{{ first?.name }}</p></div>`;
 				const fragment = renderer.parseHTML(html);
 				await renderer.mount(fragment);
 				await sleepForReactivity();
 
+				const runsBeforeLazy = runs;
 				$.items = [{ name: "a" }];
 				assert.equal(($.first as { name: string } | null)?.name, "a");
-				assert.equal($.firstName, "a");
 				await sleepForReactivity();
 
-				const ps = (fragment.firstChild as Element).children;
-				assert.equal(getTextContent(ps[0]), "a");
-				assert.equal(getTextContent(ps[1]), "a");
+				const p = (fragment.firstChild as Element).firstChild as Element;
+				assert.equal(getTextContent(p), "a");
+				assert.equal(runs - runsBeforeLazy, 1, "computed should run once with a lazy JS read");
 
 				const runsBefore = runs;
 				$.items = [{ name: "b" }];
 				await sleepForReactivity();
 				assert.equal(runs - runsBefore, 1, "computed should run once per change under renderer");
-				assert.equal(getTextContent(ps[0]), "b");
-				assert.equal(getTextContent(ps[1]), "b");
+				assert.equal(getTextContent(p), "b");
 			});
 
 			it("updates template binding when a dependency reverts after a lazy intermediate read", async () => {
