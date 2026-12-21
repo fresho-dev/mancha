@@ -69,6 +69,7 @@ export interface ComputedMarker<R> {
 	value?: R;
 	dirty: boolean;
 	effectFn?: Observer<unknown>;
+	unnotified?: boolean;
 }
 
 /** Type guard to check if a value is a computed marker. */
@@ -442,31 +443,22 @@ export class SignalStore<T extends StoreState = StoreState> {
 		this.keyHandlers.get(pattern)?.add(handler);
 	}
 
-	/**
-	 * Tags all observer entries matching the given observer function with a computed key.
-	 * Called after effect runs to mark which observers belong to which computed.
-	 */
-	private tagObserversForComputed(observer: Observer<unknown>, computedKey: string): void {
-		// Check this store's observers.
-		for (const entries of this.observers.values()) {
-			for (const entry of entries) {
-				if (entry.observer === observer && entry.store === this) {
-					entry.computedKey = computedKey;
-				}
-			}
-		}
-
-		// Also check ancestor stores (for inherited dependencies).
-		let ancestor = this._store.get("$parent") as SignalStore | undefined;
-		while (ancestor) {
-			for (const entries of ancestor.observers.values()) {
+	private forEachObserver(
+		observer: Observer<unknown>,
+		fn: (entries: Set<ObserverEntry>, entry: ObserverEntry) => void,
+	): void {
+		for (
+			let cur: SignalStore | undefined = this;
+			cur;
+			cur = cur._store.get("$parent") as SignalStore | undefined
+		) {
+			for (const entries of cur.observers.values()) {
 				for (const entry of entries) {
 					if (entry.observer === observer && entry.store === this) {
-						entry.computedKey = computedKey;
+						fn(entries, entry);
 					}
 				}
 			}
-			ancestor = ancestor._store.get("$parent") as SignalStore | undefined;
 		}
 	}
 
@@ -605,6 +597,25 @@ export class SignalStore<T extends StoreState = StoreState> {
 		return done;
 	}
 
+	private recompute<R>(key: string, marker: ComputedMarker<R>): boolean {
+		this._computedDepth++;
+		try {
+			const result = this.callObserver(
+				{ observer: marker.effectFn as Observer<unknown>, store: this, effect: true },
+				marker.fn,
+			);
+			const changed = marker.value !== result;
+			marker.value = result;
+			marker.dirty = false;
+			this.forEachObserver(marker.effectFn as Observer<unknown>, (_, entry) => {
+				entry.computedKey = key;
+			});
+			return changed;
+		} finally {
+			this._computedDepth--;
+		}
+	}
+
 	get<T>(key: string, observer?: Observer<T>, store?: SignalStore): unknown {
 		if (observer) this.watch(key, observer, store);
 
@@ -613,24 +624,9 @@ export class SignalStore<T extends StoreState = StoreState> {
 		// Handle computed values: recompute if dirty, return the cached value.
 		if (isComputedMarker(stored)) {
 			if (stored.dirty) {
-				this._computedDepth++;
-				try {
-					// Use the effect function as observer to register new dependencies.
-					// This handles conditional dependencies that change based on execution path.
-					stored.value = this.callObserver(
-						{ observer: stored.effectFn as Observer<unknown>, store: this, effect: true },
-						stored.fn,
-					);
-					stored.dirty = false;
-					// Tag any new observers with the computed key.
-					if (stored.effectFn) {
-						this.tagObserversForComputed(stored.effectFn, key);
-					}
-					// Mark dependents of this computed as dirty (cascading).
-					this.markDependentComputedsDirty(key);
-				} finally {
-					this._computedDepth--;
-				}
+				const owner = getAncestorKeyStore(this, key) ?? this;
+				if (owner.recompute(key, stored)) stored.unnotified = true;
+				owner.markDependentComputedsDirty(key);
 			}
 			return stored.value;
 		}
@@ -640,6 +636,10 @@ export class SignalStore<T extends StoreState = StoreState> {
 
 	private setupComputed<R>(key: string, computedFn: ComputedFn<StoreState, R>): void {
 		const store = this;
+		const previous = this._store.get(key);
+		if (isComputedMarker(previous) && previous.effectFn) {
+			this.forEachObserver(previous.effectFn, (entries, entry) => entries.delete(entry));
+		}
 
 		// Create the marker with dirty: true for initial computation.
 		const marker: ComputedMarker<R> = {
@@ -651,38 +651,22 @@ export class SignalStore<T extends StoreState = StoreState> {
 
 		// Define the effect function that will update the marker.
 		const effectFn = function (this: ReactiveContext<T>) {
-			// Track computed depth for write guard warnings.
-			store._computedDepth++;
-			try {
-				// Pass `this` as both the context and first argument, so arrow functions
-				// can receive the reactive proxy as `$` parameter.
-				const result = computedFn.call(this, this);
-				const oldValue = marker.value;
-				// Only notify if value actually changed.
-				if (oldValue !== result) {
-					marker.value = result;
-					// Synchronously invoke observers of the computed key to ensure
-					// cascading computed values update in the same tick.
-					const owner = getAncestorKeyStore(store, key);
-					const entries = Array.from(owner?.observers.get(key) || []);
-					for (const entry of entries) {
-						entry.store.callObserver(entry);
-					}
+			// Record the registered observer (IRenderer wraps effectFn in trackedObserver).
+			marker.effectFn ??= activeObserver?.observer;
+			const changed = (marker.dirty && store.recompute(key, marker)) || marker.unnotified;
+			marker.unnotified = false;
+			// Synchronously invoke observers so cascading computeds update in the same tick.
+			if (changed) {
+				const owner = getAncestorKeyStore(store, key);
+				const entries = Array.from(owner?.observers.get(key) || []);
+				for (const entry of entries) {
+					entry.store.callObserver(entry);
 				}
-				marker.dirty = false;
-			} finally {
-				store._computedDepth--;
 			}
 		};
 
-		// Store the effect function in the marker for use during lazy recomputation.
-		marker.effectFn = effectFn as unknown as Observer<unknown>;
-
 		// Run the effect to register observers and compute initial value.
 		this.effect(effectFn, { directive: "computed", id: key });
-
-		// Tag all observers created by this effect with the computed key.
-		this.tagObserversForComputed(effectFn as unknown as Observer<unknown>, key);
 	}
 
 	/**

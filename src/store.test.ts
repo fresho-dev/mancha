@@ -4053,4 +4053,135 @@ describe("SignalStore", () => {
 			assert.equal(resultCount, initial + 1, "result should recompute exactly once");
 		});
 	});
+
+	describe("$computed lazy read notifications (issue #213)", () => {
+		it("notifies watchers of chained computeds after reading only the outer dirty computed", async () => {
+			const store = new SignalStore<{
+				items: Array<{ name: string }>;
+				first?: { name: string } | null;
+				firstName?: string | null;
+			}>({ items: [] });
+			const $ = store.$;
+			$.first = $.$computed(($) => $.items[0] ?? null);
+			$.firstName = $.$computed(($) => $.first?.name ?? null);
+			await sleepForReactivity();
+
+			const seenFirst: Array<string | null> = [];
+			const seenName: Array<string | null> = [];
+			store.watch("first", function () {
+				seenFirst.push((this.first as { name: string } | null)?.name ?? null);
+			});
+			store.watch("firstName", function () {
+				seenName.push(this.firstName as string | null);
+			});
+
+			$.items = [{ name: "a" }];
+			assert.equal($.firstName, "a");
+			await sleepForReactivity();
+
+			assert.deepEqual(seenFirst, ["a"]);
+			assert.deepEqual(seenName, ["a"]);
+		});
+
+		it("updates computed watchers before await set() resolves after a lazy read", async () => {
+			const store = new SignalStore<{ n: number; c?: number }>({ n: 1 });
+			const $ = store.$;
+			$.c = $.$computed(($) => $.n * 2);
+			await sleepForReactivity();
+
+			const seen: number[] = [];
+			store.watch("c", function () {
+				seen.push(this.c as number);
+			});
+
+			const pending = store.set("n", 2);
+			void $.c;
+			await pending;
+
+			assert.deepEqual(seen, [4]);
+		});
+
+		it("runs watchers once for a fresh-array computed after a lazy read", async () => {
+			const store = new SignalStore<{ items: number[]; evens?: number[] }>({ items: [1, 2, 3] });
+			const $ = store.$;
+			$.evens = $.$computed(($) => $.items.filter((x) => x % 2 === 0));
+			await sleepForReactivity();
+
+			let runs = 0;
+			store.watch("evens", function () {
+				runs++;
+				void this.evens;
+			});
+
+			$.items = [1, 2, 3, 4];
+			void $.evens;
+			await sleepForReactivity();
+
+			assert.equal(runs, 1);
+		});
+
+		it("rejects await set() without unhandled rejections when a computed watcher throws after a lazy read", async function () {
+			if (!isNode) this.skip();
+			const leaked = await unhandledRejections(async () => {
+				const store = new SignalStore<{ n: number; c?: number }>({ n: 1 });
+				const $ = store.$;
+				$.c = $.$computed(($) => $.n * 2);
+				await sleepForReactivity();
+
+				store.watch("c", function () {
+					void this.c;
+					throw new Error("boom");
+				});
+
+				const pending = store.set("n", 2);
+				void $.c;
+				const error = await pending.catch((err: Error) => err);
+				assert.equal(error?.message, "boom");
+			});
+
+			assert.equal(leaked.size, 0);
+		});
+
+		it("does not lose a lazy recompute triggered inside notify() of the computed", async () => {
+			const store = new SignalStore<{ n: number; c?: number }>({ n: 1 });
+			const $ = store.$;
+			$.c = $.$computed(($) => $.n);
+			await sleepForReactivity();
+
+			const seen: number[] = [];
+			store.watch("c", function () {
+				seen.push(this.c as number);
+				if (this.c === 2) this.n = 3;
+			});
+			store.watch("c", function () {
+				void this.c;
+			});
+
+			$.n = 2;
+			await store.notify("c", 0);
+			await sleepForReactivity();
+
+			assert.deepEqual(seen, [2, 3]);
+		});
+
+		it("unsubscribes the previous computed when a computed key is redefined", async () => {
+			const store = new SignalStore<{ a: number; c?: number }>({ a: 1 });
+			const $ = store.$;
+			$.c = $.$computed(($) => $.a);
+			await sleepForReactivity();
+			$.c = $.$computed(($) => $.a * 100);
+			await sleepForReactivity();
+
+			const seen: number[] = [];
+			store.watch("c", function () {
+				seen.push(this.c as number);
+			});
+
+			$.a = 2;
+			assert.equal($.c, 200);
+			await sleepForReactivity();
+
+			assert.deepEqual(seen, [200]);
+		});
+	});
 });
