@@ -93,6 +93,38 @@ function withOpacity(property: string, value: string, opacity?: string): Declara
 	return { property, value: `color-mix(in oklab, ${value} ${percent}%, transparent)` };
 }
 
+/** Space binary + and - in CSS math, keeping signs, exponents and identifiers intact. */
+function spaceMathOperators(value: string): string {
+	if (!/(?:calc|min|max|clamp)\(/i.test(value)) return value;
+
+	// Read each dimension, identifier or function name in one piece.
+	const tokens = /(?:\d*\.)?\d+(?:e[+-]?\d+)?[a-z%]*|[a-z][\w-]*\(?|\S/gi;
+	const parents: boolean[] = [];
+	let math = false;
+	let afterOperand = false;
+	return value.replace(tokens, (token, index: number) => {
+		if (token.endsWith("(")) {
+			parents.push(math);
+			if (token !== "(") math = /^(?:calc|min|max|clamp)\($/i.test(token);
+			afterOperand = false;
+		} else if (token === ")") {
+			math = parents.pop() ?? false;
+			afterOperand = true;
+		} else if (token === "+" || token === "-") {
+			const binary = math && afterOperand;
+			afterOperand = false;
+			if (binary) {
+				const left = value[index - 1] === " " ? "" : " ";
+				const right = value[index + 1] === " " ? "" : " ";
+				return left + token + right;
+			}
+		} else {
+			afterOperand = token !== "," && token !== "*" && token !== "/";
+		}
+		return token;
+	});
+}
+
 /** Parse a custom value class, in bracket (`w-[1px]`) or variable (`w-(--x)`) form. */
 export function parseCustomValueClass(className: string): Declaration | null {
 	let negative: string;
@@ -116,7 +148,7 @@ export function parseCustomValueClass(className: string): Declaration | null {
 			if (depth < 0) return null;
 		}
 		if (depth) return null;
-		const decoded = rawValue.replace(/_/g, " ");
+		const decoded = spaceMathOperators(rawValue.replace(/_/g, " "));
 		value = negative ? `-${decoded}` : decoded;
 	}
 

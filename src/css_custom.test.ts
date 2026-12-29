@@ -56,7 +56,7 @@ describe("css_custom", () => {
 
 		it("parses calc expressions", () => {
 			const result = parseCustomValueClass("w-[calc(100%-2rem)]");
-			assert.deepEqual(result, { property: "width", value: "calc(100%-2rem)" });
+			assert.deepEqual(result, { property: "width", value: "calc(100% - 2rem)" });
 		});
 
 		it("converts underscores to spaces for calc expressions", () => {
@@ -808,11 +808,9 @@ describe("css_custom", () => {
 		it("injects bracket values containing calc expressions", () => {
 			if (!isSupported()) return;
 
-			// calc() requires spaces around `-`, so calc(100%-2rem) is not a valid
-			// value and the rule must be rejected rather than cached as inert.
 			assert.ok(
-				!injectCustomClass("w-[calc(100%-2rem)]"),
-				"Should reject an unparseable calc value",
+				injectCustomClass("w-[calc(100%-2rem)]"),
+				"Should inject the calc value with spaces around subtraction",
 			);
 			assert.ok(
 				injectCustomClass("max-w-[calc(100%_-_2rem)]"),
@@ -820,6 +818,10 @@ describe("css_custom", () => {
 			);
 
 			const ruleText = customRulesText();
+			assert.ok(
+				/(?:^|[;{\s])width: calc\(100% - 2rem\)/.test(ruleText),
+				`Should contain the normalized width rule, got: ${ruleText}`,
+			);
 			assert.ok(
 				ruleText.includes("max-width: calc(100% - 2rem)"),
 				`Should contain the max-width rule, got: ${ruleText}`,

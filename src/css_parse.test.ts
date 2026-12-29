@@ -2,6 +2,29 @@ import { parseCustomValueClass, parseThemeClass } from "./css_parse.js";
 import { assert } from "./test_utils.js";
 
 describe("css_parse", () => {
+	describe("math in bracket values", () => {
+		for (const [input, expected] of [
+			["calc(100vh-200px)", "calc(100vh - 200px)"],
+			["min(100%-2rem,50vw)", "min(100% - 2rem,50vw)"],
+			["max(0px,calc(var(--my-gap)+1px))", "max(0px,calc(var(--my-gap) + 1px))"],
+			["clamp(-1rem,2vw+1rem,4rem)", "clamp(-1rem,2vw + 1rem,4rem)"],
+			["calc(10px--2px)", "calc(10px - -2px)"],
+			["calc((10px+2px)*-1)", "calc((10px + 2px)*-1)"],
+			["calc(1e-3rem+2px)", "calc(1e-3rem + 2px)"],
+			["calc(100%_-_var(--my-gap))", "calc(100% - var(--my-gap))"],
+			["calc(-1*var(--x))", "calc(-1*var(--x))"],
+			["-1px", "-1px"],
+			["max-content", "max-content"],
+		]) {
+			it(`parses ${input}`, () => {
+				assert.deepEqual(parseCustomValueClass(`h-[${input}]`), {
+					property: "height",
+					value: expected,
+				});
+			});
+		}
+	});
+
 	describe("variable shorthand", () => {
 		const cases: Array<[string, string, string]> = [
 			["bg-(--brand)", "background-color", "var(--brand)"],
