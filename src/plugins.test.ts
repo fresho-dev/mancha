@@ -412,6 +412,105 @@ export function testSuite(ctor: new (data?: StoreState) => IRenderer): void {
 					assert.equal(renderer.serializeHTML(fragment), `<div><p>hi</p></div>`);
 				});
 			});
+
+			describe("forwarded attributes on non-single-root templates (#216)", () => {
+				async function mount(html: string, data?: StoreState) {
+					const renderer = new ctor(data);
+					const fragment = renderer.parseHTML(html);
+					const warnings: string[] = [];
+					const originalWarn = console.warn;
+					console.warn = (...args: unknown[]) => warnings.push(args.map(String).join(" "));
+					try {
+						await renderer.mount(fragment);
+					} finally {
+						console.warn = originalWarn;
+					}
+					return { fragment, html: renderer.serializeHTML(fragment), warnings };
+				}
+
+				it("warns when a multi-element template receives :data", async () => {
+					for (const [open, close, use] of [
+						[`<template is="x-row">`, `</template>`, `<x-row :data="{ src: 'a b' }"></x-row>`],
+						[
+							`<div role="template" is="x-row">`,
+							`</div>`,
+							`<div role="x-row" :data="{ src: 'a b' }"></div>`,
+						],
+					]) {
+						const res = await mount(
+							`${open}<p>Letters:</p><div>{{ src.toUpperCase() }}</div>${close}${use}`,
+						);
+						assert.equal(res.warnings.length, 1);
+						assert.ok(res.warnings[0].includes("<x-row>"), `Got: ${res.warnings[0]}`);
+						assert.equal(res.html, `<p>Letters:</p><div></div>`);
+					}
+				});
+
+				it("does not warn when no attributes are forwarded", async () => {
+					for (const [markup, expected] of [
+						[
+							`<template is="x-row"><p>A</p><div>B</div></template><x-row></x-row>`,
+							`<p>A</p><div>B</div>`,
+						],
+						[
+							`<div role="template" is="x-row"><p>A</p><div>B</div></div><div role="x-row"></div>`,
+							`<p>A</p><div>B</div>`,
+						],
+						[`<template is="x-text">{{ src }}</template><x-text></x-text>`, `ok`],
+					]) {
+						const res = await mount(markup, { src: "ok" });
+						assert.deepEqual(res.warnings, []);
+						assert.equal(res.html, expected);
+					}
+				});
+
+				it("does not warn for a single root element with whitespace, comments, or XML prolog", async () => {
+					const res = await mount(
+						`<template is="x-row">\n  <!-- header -->\n  <div>{{ src.toUpperCase() }}</div>\n  <!-- footer -->\n</template>` +
+							`<x-row :data="{ src: 'a b' }"></x-row>`,
+					);
+					assert.deepEqual(res.warnings, []);
+					assert.ok(getTextContent(res.fragment as unknown as Element)?.includes("A B"));
+
+					const svg = await mount(
+						`<template is="x-icon"><?xml version="1.0"?><svg class="a"></svg></template>` +
+							`<x-icon class="b"></x-icon>`,
+					);
+					assert.deepEqual(svg.warnings, []);
+					assert.ok(svg.html.includes(`class="a b"`), `Got: ${svg.html}`);
+				});
+
+				it("warns when a template mixes an element and a non-whitespace text node with attributes", async () => {
+					for (const [body, expected] of [
+						[`Letters: <div>{{ src }}</div>`, `Letters: <div class="hit">a b</div>`],
+						[`<div>{{ src }}</div> trailing`, `<div class="hit">a b</div> trailing`],
+					]) {
+						const res = await mount(
+							`<template is="x-row">${body}</template>` +
+								`<x-row :data="{ src: 'a b' }" class="hit"></x-row>`,
+						);
+						assert.equal(res.warnings.length, 1);
+						assert.ok(res.warnings[0].includes("<x-row>"), `Got: ${res.warnings[0]}`);
+						assert.equal(res.html, expected);
+					}
+				});
+
+				it("warns when a template with no usable root element receives attributes", async () => {
+					for (const [body, inner] of [
+						[`{{ src }}`, ``],
+						[``, ``],
+						[`  <!-- empty -->  `, ``],
+						[`<slot></slot>`, `<div>{{ src }}</div>`],
+					]) {
+						const res = await mount(
+							`<template is="x-empty">${body}</template>` +
+								`<x-empty :data="{ src: 'a b' }">${inner}</x-empty>`,
+						);
+						assert.equal(res.warnings.length, 1);
+						assert.ok(res.warnings[0].includes("<x-empty>"), `Got: ${res.warnings[0]}`);
+					}
+				});
+			});
 		});
 
 		describe("icon sprite pattern", () => {
