@@ -23,6 +23,9 @@ export default function rules(): SafeStyleSheet {
 		// Add the correct text decoration in Chrome, Edge, and Safari.
 		safeStyleSheet`abbr:where([title]){text-decoration:underline dotted}`,
 
+		// Reset links to inherit color and text decoration.
+		safeStyleSheet`a{color:inherit;text-decoration:inherit}`,
+
 		// Add the correct font weight in Edge and Safari.
 		safeStyleSheet`b,strong{font-weight:bolder}`,
 

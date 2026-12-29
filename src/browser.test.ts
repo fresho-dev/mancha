@@ -110,6 +110,33 @@ describe("Browser", () => {
 				for (let i = initialCount; i < styles.length; i++) addedStyles.push(styles[i]);
 			}
 		});
+
+		it("resets links to inherit color and text-decoration", () => {
+			const initialCount = document.head.querySelectorAll("style").length;
+			const target = document.createElement("div");
+			try {
+				injectCss(["utils"]);
+				target.style.color = "rgb(10, 20, 30)";
+				setInnerHTML(
+					target,
+					`<a id="a-plain" href="#unvisited">plain</a>` +
+						`<span style="text-decoration: underline"><a id="a-underlined-parent" href="#unvisited">nested</a></span>` +
+						`<a id="a-util" href="#unvisited" class="text-white underline">styled</a>`,
+				);
+				document.body.appendChild(target);
+
+				const style = (id: string) => getComputedStyle(target.querySelector(`#${id}`) as Element);
+				assert.equal(style("a-plain").color, "rgb(10, 20, 30)");
+				assert.equal(style("a-plain").textDecorationLine, "none");
+				assert.equal(style("a-underlined-parent").textDecorationLine, "underline");
+				assert.equal(style("a-util").color, "rgb(255, 255, 255)");
+				assert.equal(style("a-util").textDecorationLine, "underline");
+			} finally {
+				target.remove();
+				const styles = document.head.querySelectorAll("style");
+				for (let i = initialCount; i < styles.length; i++) addedStyles.push(styles[i]);
+			}
+		});
 	});
 
 	describe("On-demand CSS for rendered content", () => {

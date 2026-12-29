@@ -43,6 +43,8 @@ function generateMarkdown() {
 	md += "### Key Features\n";
 	md += "- **Typography**: Default sans-serif font stack, consistent line-height\n";
 	md +=
+		"- **Links**: Inherit color and text decoration from their container (`a{color:inherit;text-decoration:inherit}`) instead of default browser blue and underline; style explicitly with color and `underline` utilities\n";
+	md +=
 		"- **Form Elements**: Inherit font styles and color from their container, with margin and padding zeroed; buttons also get a transparent background and `cursor: pointer`\n";
 	md += "- **Dialog**: Default backdrop styling\n";
 	md += "- **Resets**: Removes default margins/paddings from most block elements\n\n";
