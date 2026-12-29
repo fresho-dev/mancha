@@ -286,12 +286,21 @@ export namespace RendererPlugins {
 			const template = this._customElements.get(cusName) as HTMLTemplateElement;
 			const clone = (template.content || template).cloneNode(true) as Element;
 
-			// Add whatever attributes the custom element tag had to the first child.
-			const child = firstElementChild(clone);
-			if (child) {
-				for (const attr of Array.from(elem.attributes)) {
-					if (tagName !== "div" || attr.name !== "role") forwardAttribute(elem, child, attr.name);
+			// Forward attributes from the custom element tag to the template's single root element.
+			const attrs = Array.from(elem.attributes).filter(
+				(attr) => tagName !== "div" || attr.name !== "role",
+			);
+			if (attrs.length) {
+				const isEl = (n: Node) => n.nodeType === 1 && Boolean((n as Element).tagName);
+				const topNodes = Array.from(clone.childNodes).filter(
+					(n) => isEl(n) || (n.nodeType === 3 && n.nodeValue?.trim()),
+				);
+				const child = topNodes.find(isEl) as Element | undefined;
+				const root = child?.tagName.toLowerCase() === "slot" ? undefined : child;
+				if (!root || topNodes.length > 1) {
+					console.warn(`<${cusName}> must have a single root element to receive attributes.`);
 				}
+				if (root) for (const attr of attrs) forwardAttribute(elem, root, attr.name);
 			}
 
 			// Expand nested custom elements; paths were already rebased when the template was registered.
