@@ -183,6 +183,16 @@ describe("Evaluator", () => {
 		assert.equal(fn(1), 2);
 	});
 
+	it("assigns and returns falsy values in an arrow function", () => {
+		const scope = { on: true };
+		const node = parse("(value) => on = value", factory) as Expression;
+		const choose = evalNode(node, scope) as (value: unknown) => unknown;
+		for (const value of [false, 0, "", null, undefined]) {
+			assert.equal(choose(value), value);
+			assert.equal(scope.on, value);
+		}
+	});
+
 	it("should evaluate invocation with spread arguments", () => {
 		const scope = {
 			func: (...args: number[]) => args.reduce((a, b) => a + b, 0),
