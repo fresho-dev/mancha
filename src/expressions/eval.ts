@@ -486,7 +486,7 @@ export class EvalAstFactory implements AstFactory<Expression> {
 								paramsObj[prop as string] = value;
 							}
 							target[prop as string] = value;
-							return value;
+							return true;
 						},
 						get(target, prop) {
 							if (Object.hasOwn(paramsObj, prop)) {
